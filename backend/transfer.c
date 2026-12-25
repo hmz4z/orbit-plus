@@ -1668,6 +1668,13 @@ static void run_stream_job(Job *j) {
         if (atomic_load(&j->cancel) || atomic_load(&j->pause) || atomic_load(&orbit.stop))
             break;
 
+        pkg_stream_last_error(slot, &upstream_http, &upstream_curl);
+        if (upstream_http == 416 || upstream_curl == CURLE_RANGE_ERROR) {
+            orbit_trace("stream-install: upstream HTTP %ld / curl %d during stream; falling back to direct",
+                        upstream_http, upstream_curl);
+            break;
+        }
+
         PackageProgress progress = {0};
         int prc = package_platform_poll_ex(task_id, &progress, false);
         if (prc != 0) {
@@ -1687,7 +1694,6 @@ static void run_stream_job(Job *j) {
                 cur = (uint64_t)((double)progress.received / (double)progress.total * (double)tot);
             else
                 cur = base_received + sent;
-            if (cur < base_received) cur = base_received;
             if (tot && cur > tot) cur = tot;
 
             /* PS4 BGFT bumps progress.received in coarse multi-MB steps, while
