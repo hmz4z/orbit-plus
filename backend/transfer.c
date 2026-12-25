@@ -771,6 +771,10 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
         return CURLE_FAILED_INIT;
     }
     unsigned active_conns = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
+    unsigned safe_ceiling = active_conns;
+    unsigned limit_hits[ORBIT_MAX_RANGES + 1] = {0};
+    unsigned clean_done = 0;
+    double last_limit_s = 0.0;
     double cooldown_until = 0.0;
     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
@@ -894,15 +898,24 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                                             part->limit <= part->release->size;
                         if (spurious_416) {
                             if (part->written > 0) rate_416_retries[i] = 0;
-                            if (rate_416_retries[i] < 5U) {
+                            if (rate_416_retries[i] < 6U) {
                                 double now_s = seconds();
                                 if (now_s >= cooldown_until) {
                                     cooldown_until = now_s + transfer_416_cooldown_secs();
-                                    if (active_conns > 1) {
+                                    clean_done = 0;
+                                    last_limit_s = now_s;
+                                    if (active_conns <= ORBIT_MAX_RANGES)
+                                        limit_hits[active_conns]++;
+                                    if (active_conns > 2 && active_conns <= ORBIT_MAX_RANGES &&
+                                        limit_hits[active_conns] >= 2 && active_conns - 1 < safe_ceiling)
+                                        safe_ceiling = active_conns - 1;
+                                    if (active_conns > 2 || (active_conns == 2 && limit_hits[2] >= 2)) {
                                         active_conns = step_down_conns(active_conns);
-                                        char host[128] = "";
-                                        link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
-                                        host_rate_limit_record(host, active_conns);
+                                        if (active_conns >= 2 || limit_hits[2] >= 2) {
+                                            char host[128] = "";
+                                            link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                                            host_rate_limit_record(host, active_conns);
+                                        }
                                         curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
                                         curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
                                         pthread_mutex_lock(&orbit.mutex);
@@ -939,6 +952,23 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                     } else {
                         done[i] = true;
                         if (!part->via_direct) remember_storage(owner, handles[i]);
+                        clean_done++;
+                        double up_s = seconds();
+                        if (active_conns < safe_ceiling && clean_done >= 1U &&
+                            (last_limit_s == 0.0 || up_s - last_limit_s >= 30.0)) {
+                            active_conns++;
+                            clean_done = 0;
+                            last_limit_s = up_s;
+                            char host[128] = "";
+                            link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                            host_rate_limit_success(host, active_conns);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
+                            pthread_mutex_lock(&orbit.mutex);
+                            owner->job->transfer_connections = active_conns;
+                            pthread_cond_broadcast(&orbit.changed);
+                            pthread_mutex_unlock(&orbit.mutex);
+                        }
                         dispatched_next = true;
                     }
                 }
@@ -1020,6 +1050,10 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
      * the next chunk immediately without waiting for the rest of the batch. */
     const unsigned connections = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
     unsigned active_conns = connections;
+    unsigned safe_ceiling = connections;
+    unsigned limit_hits[ORBIT_MAX_RANGES + 1] = {0};
+    unsigned clean_done = 0;
+    double last_limit_s = 0.0;
     double cooldown_until = 0.0;
     const unsigned most = owner->connections > connections ? owner->connections : connections;
     const unsigned share = most > owner->job->range_count ? most : owner->job->range_count;
@@ -1156,15 +1190,24 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                                             part->limit <= part->release->size;
                         if (spurious_416) {
                             if (part->written > 0) rate_416_retries[i] = 0;
-                            if (rate_416_retries[i] < 5U) {
+                            if (rate_416_retries[i] < 6U) {
                                 double cd_now = seconds();
                                 if (cd_now >= cooldown_until) {
                                     cooldown_until = cd_now + transfer_416_cooldown_secs();
-                                    if (active_conns > 1) {
+                                    clean_done = 0;
+                                    last_limit_s = cd_now;
+                                    if (active_conns <= ORBIT_MAX_RANGES)
+                                        limit_hits[active_conns]++;
+                                    if (active_conns > 2 && active_conns <= ORBIT_MAX_RANGES &&
+                                        limit_hits[active_conns] >= 2 && active_conns - 1 < safe_ceiling)
+                                        safe_ceiling = active_conns - 1;
+                                    if (active_conns > 2 || (active_conns == 2 && limit_hits[2] >= 2)) {
                                         active_conns = step_down_conns(active_conns);
-                                        char host[128] = "";
-                                        link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
-                                        host_rate_limit_record(host, active_conns);
+                                        if (active_conns >= 2 || limit_hits[2] >= 2) {
+                                            char host[128] = "";
+                                            link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                                            host_rate_limit_record(host, active_conns);
+                                        }
                                         curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
                                         curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
                                         pthread_mutex_lock(&orbit.mutex);
@@ -1201,6 +1244,23 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                     } else {
                         slot_done[i] = true;
                         if (!part->via_direct) remember_storage(owner, handles[i]);
+                        clean_done++;
+                        double up_s = seconds();
+                        if (active_conns < safe_ceiling && clean_done >= 12U &&
+                            (last_limit_s == 0.0 || up_s - last_limit_s >= 30.0)) {
+                            active_conns++;
+                            clean_done = 0;
+                            last_limit_s = up_s;
+                            char host[128] = "";
+                            link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                            host_rate_limit_success(host, active_conns);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
+                            pthread_mutex_lock(&orbit.mutex);
+                            owner->job->transfer_connections = active_conns;
+                            pthread_cond_broadcast(&orbit.changed);
+                            pthread_mutex_unlock(&orbit.mutex);
+                        }
                     }
                 }
             }
@@ -1813,7 +1873,7 @@ static void run_stream_job(Job *j) {
     double last_t = seconds();
     double last_move_t = last_t;
     uint64_t base_received = resuming ? (uint64_t)saved_received : 0;
-    uint64_t last_sent = 0, last_cur = base_received;
+    uint64_t last_rx_up = 0, last_sent = 0, last_cur = base_received;
     double smooth_speed = 0.0;
     for (;;) {
         if (atomic_load(&j->cancel) || atomic_load(&j->pause) || atomic_load(&orbit.stop))
@@ -1838,6 +1898,7 @@ static void run_stream_job(Job *j) {
             poll_errors = 0;
             uint64_t tot = (uint64_t)meta.size;
             uint64_t sent = pkg_stream_bytes_sent(slot);
+            uint64_t rx_up = pkg_stream_bytes_received(slot);
             uint64_t cur = 0;
             if (progress.received > 0 && progress.total == tot)
                 cur = progress.received;
@@ -1847,21 +1908,24 @@ static void run_stream_job(Job *j) {
                 cur = base_received + sent;
             if (tot && cur > tot) cur = tot;
 
-            /* PS4 BGFT bumps progress.received in coarse multi-MB steps, while
-             * pkg_stream_bytes_sent() tracks every socket write continuously.
-             * Smooth with an EMA and hold across brief BGFT flush pauses. */
+            /* PS4 BGFT bumps progress.received in coarse multi-MB steps, and
+             * in-order proxy flushes pause while ring[head] is behind faster
+             * parallel chunks. Measure live upstream bytes received across all
+             * active connections for smooth real throughput. */
             double now = seconds();
             double dt = now - last_t;
             int64_t speed_val = -1;
             if (dt >= 0.5) {
                 uint64_t delta = 0;
-                if (sent > last_sent) delta = sent - last_sent;
-                else if (sent == 0 && cur > last_cur) delta = cur - last_cur;
+                if (rx_up > last_rx_up) delta = rx_up - last_rx_up;
+                else if (rx_up == 0 && sent > last_sent) delta = sent - last_sent;
+                else if (rx_up == 0 && sent == 0 && cur > last_cur) delta = cur - last_cur;
                 if (delta > 0) {
                     double inst = (double)delta / dt;
                     smooth_speed = smooth_speed > 0.0 ? (0.35 * inst + 0.65 * smooth_speed) : inst;
                     last_move_t = now;
                     last_t = now;
+                    last_rx_up = rx_up;
                     last_sent = sent;
                     last_cur = cur;
                     speed_val = (int64_t)smooth_speed;

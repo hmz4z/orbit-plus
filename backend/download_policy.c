@@ -148,3 +148,15 @@ void host_rate_limit_record(const char *host, unsigned safe_conns) {
     slot->updated_at = now;
     pthread_mutex_unlock(&host_limit_mutex);
 }
+
+void host_rate_limit_success(const char *host, unsigned ok_conns) {
+    if (host_cap_ignored(host) || ok_conns == 0) return;
+    time_t now = monotonic_secs();
+    pthread_mutex_lock(&host_limit_mutex);
+    HostRateLimitEntry *e = find_active_locked(host, now);
+    if (e && ok_conns > e->max_conns) {
+        e->max_conns = ok_conns;
+        e->updated_at = now;
+    }
+    pthread_mutex_unlock(&host_limit_mutex);
+}

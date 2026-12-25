@@ -1567,8 +1567,21 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
                         cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(input, "deletePartial")), e,
                         sizeof e)
                   : 404;
+            char resume_notice[512] = "";
+            if (code == 200 && j && (!strcmp(action, "resume") || !strcmp(action, "retry")) &&
+                orbit.download_notifications && j->received > 0) {
+                char title[384] = "";
+                release_download_title(&j->release, title, sizeof title);
+                if (!title[0]) copy_text(title, sizeof title, j->filename);
+                unsigned pct = j->total > 0
+                                   ? (unsigned)((uint64_t)j->received * 100ULL / (uint64_t)j->total)
+                                   : 0;
+                if (j->total > 0 && j->received < j->total && pct >= 100) pct = 99;
+                snprintf(resume_notice, sizeof resume_notice, "Resuming: %s (%u%%)", title, pct);
+            }
             cJSON *o = code == 200 ? jobs_json_locked() : NULL;
             pthread_mutex_unlock(&orbit.mutex);
+            if (resume_notice[0]) notify_console(resume_notice);
             cJSON_Delete(input);
             return o ? json_response(c, 200, o)
                      : error(c, (unsigned)code, j ? e : "Unknown download.");

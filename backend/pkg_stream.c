@@ -58,6 +58,7 @@ typedef struct {
     atomic_uint active_conns;
     atomic_uint active_segments;
     atomic_uint_fast64_t bytes_sent;
+    atomic_uint_fast64_t bytes_received;
     atomic_long last_http_status;
     atomic_int last_curl_code;
 } StreamSlot;
@@ -121,6 +122,32 @@ static uint64_t stream_416_cooldown_ms(void) {
     }
 #endif
     return 6000ULL;
+}
+
+static uint64_t stream_aimd_interval_ms(void) {
+#ifdef ORBIT_TEST
+    const char *env = getenv("ORBIT_TEST_AIMD_INTERVAL_MS");
+    if (env && *env) {
+        char *end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end != env && !*end && v >= 50ULL && v <= 30000ULL)
+            return (uint64_t)v;
+    }
+#endif
+    return 30000ULL;
+}
+
+static unsigned stream_aimd_chunks(void) {
+#ifdef ORBIT_TEST
+    const char *env = getenv("ORBIT_TEST_AIMD_CHUNKS");
+    if (env && *env) {
+        char *end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end != env && !*end && v >= 1ULL && v <= 64ULL)
+            return (unsigned)v;
+    }
+#endif
+    return 12U;
 }
 
 static bool content_id_ok(const char *s) {
@@ -669,6 +696,7 @@ static size_t slice_body(char *data, size_t size, size_t count, void *opaque) {
         return 0;
     }
     ctx->slice_received += (int64_t)to_send;
+    atomic_fetch_add(&ctx->slot->bytes_received, (uint64_t)to_send);
     atomic_fetch_add(&ctx->slot->bytes_sent, (uint64_t)to_send);
     if (to_send < n) {
         ctx->bad_response = true;
@@ -895,6 +923,7 @@ static size_t ring_body(char *data, size_t size, size_t count, void *opaque) {
     }
     memcpy(rc->buf + rc->received, data, n);
     rc->received += (int64_t)n;
+    atomic_fetch_add(&rc->stream_slot->bytes_received, (uint64_t)n);
     return n;
 }
 
@@ -987,6 +1016,9 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     unsigned head = 0;
     unsigned in_ring = 0;
     unsigned active_limit = n_slots;
+    unsigned safe_ceiling = n_slots;
+    unsigned limit_hits[PKG_STREAM_MAX_SEGMENTS + 1] = {0};
+    unsigned clean_chunks = 0;
     unsigned in_flight = 0;
     int64_t next_assign = start;
     bool response_started = false;
@@ -996,7 +1028,10 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     bool ok = true;
     uint64_t last_send_ms = monotonic_ms();
     uint64_t last_stepdown_ms = 0;
+    uint64_t last_limit_ms = 0;
     uint64_t cooldown_until_ms = 0;
+    uint64_t aimd_interval = stream_aimd_interval_ms();
+    unsigned aimd_chunks = stream_aimd_chunks();
     int send_flags = 0;
 #ifdef MSG_NOSIGNAL
     send_flags |= MSG_NOSIGNAL;
@@ -1088,6 +1123,20 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                     }
                     rc->done = true;
                     rc->retries = 0;
+                    clean_chunks++;
+                    uint64_t up_now = monotonic_ms();
+                    if (active_limit < safe_ceiling && clean_chunks >= aimd_chunks &&
+                        (!last_limit_ms || up_now - last_limit_ms >= aimd_interval)) {
+                        active_limit++;
+                        clean_chunks = 0;
+                        last_limit_ms = up_now;
+                        char host[128] = "";
+                        link_host(active_url, host, sizeof host);
+                        host_rate_limit_success(host, active_limit);
+                        atomic_store(&slot->active_segments, active_limit);
+                        curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
+                        curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
+                    }
                     continue;
                 }
 
@@ -1123,11 +1172,20 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 if (spurious_416) {
                     if (step_now >= cooldown_until_ms) {
                         cooldown_until_ms = step_now + stream_416_cooldown_ms();
-                        if (active_limit > 1) {
+                        clean_chunks = 0;
+                        last_limit_ms = step_now;
+                        if (active_limit <= PKG_STREAM_MAX_SEGMENTS)
+                            limit_hits[active_limit]++;
+                        if (active_limit > 2 && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
+                            limit_hits[active_limit] >= 2 && active_limit - 1 < safe_ceiling)
+                            safe_ceiling = active_limit - 1;
+                        if (active_limit > 2 || (active_limit == 2 && limit_hits[2] >= 2)) {
                             active_limit = step_down_conns(active_limit);
-                            char host[128] = "";
-                            link_host(active_url, host, sizeof host);
-                            host_rate_limit_record(host, active_limit);
+                            if (active_limit >= 2 || limit_hits[2] >= 2) {
+                                char host[128] = "";
+                                link_host(active_url, host, sizeof host);
+                                host_rate_limit_record(host, active_limit);
+                            }
                             atomic_store(&slot->active_segments, active_limit);
                             curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                             curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
@@ -1136,21 +1194,32 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 } else if ((rate_limited || conn_pressure) && active_limit > 1) {
                     if (!last_stepdown_ms || step_now - last_stepdown_ms >= 500ULL) {
                         last_stepdown_ms = step_now;
-                        active_limit = step_down_conns(active_limit);
-                        if (rate_limited) {
-                            char host[128] = "";
-                            link_host(active_url, host, sizeof host);
-                            host_rate_limit_record(host, active_limit);
+                        clean_chunks = 0;
+                        last_limit_ms = step_now;
+                        if (rate_limited && active_limit <= PKG_STREAM_MAX_SEGMENTS)
+                            limit_hits[active_limit]++;
+                        if (rate_limited && active_limit > 2 && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
+                            limit_hits[active_limit] >= 2 && active_limit - 1 < safe_ceiling)
+                            safe_ceiling = active_limit - 1;
+                        bool can_step = active_limit > 2 || conn_pressure ||
+                                        (active_limit == 2 && limit_hits[2] >= 2);
+                        if (can_step) {
+                            active_limit = step_down_conns(active_limit);
+                            if (rate_limited && (active_limit >= 2 || limit_hits[2] >= 2)) {
+                                char host[128] = "";
+                                link_host(active_url, host, sizeof host);
+                                host_rate_limit_record(host, active_limit);
+                            }
+                            atomic_store(&slot->active_segments, active_limit);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
                         }
-                        atomic_store(&slot->active_segments, active_limit);
-                        curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
-                        curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
                     }
                 }
 
                 bool fatal_http = rc->status == 401 || rc->status == 403 || rc->status == 404 ||
                                   rc->status == 410 || (rc->status == 416 && !spurious_416);
-                unsigned max_retries = rate_limited ? 6U : (spurious_416 ? 5U : 3U);
+                unsigned max_retries = rate_limited ? 6U : (spurious_416 ? 6U : 3U);
                 if (fatal_http || rc->bad_response || rc->retries >= max_retries) {
                     if (rc->status) atomic_store(&slot->last_http_status, rc->status);
                     atomic_store(&slot->last_curl_code, (int)res);
@@ -1841,6 +1910,7 @@ int pkg_stream_register(const char *url, const char *fallback_url, const char *s
     atomic_store(&s->active_conns, 0);
     atomic_store(&s->active_segments, max_c);
     atomic_store(&s->bytes_sent, 0);
+    atomic_store(&s->bytes_received, 0);
     atomic_store(&s->last_http_status, 0);
     atomic_store(&s->last_curl_code, 0);
     snprintf(local_url, local_cap, "http://127.0.0.1:%d/pkg/%s.pkg", listen_port, s->token);
@@ -1881,6 +1951,11 @@ void pkg_stream_unregister(int slot) {
 uint64_t pkg_stream_bytes_sent(int slot) {
     if (slot < 0 || slot >= PKG_STREAM_SLOTS) return 0;
     return atomic_load(&slots[slot].bytes_sent);
+}
+
+uint64_t pkg_stream_bytes_received(int slot) {
+    if (slot < 0 || slot >= PKG_STREAM_SLOTS) return 0;
+    return atomic_load(&slots[slot].bytes_received);
 }
 
 unsigned pkg_stream_active_connections(int slot) {

@@ -58,6 +58,7 @@ void pkg_stream_unregister(int slot);
 
 /* Diagnostics for the owning stream job. */
 uint64_t pkg_stream_bytes_sent(int slot);
+uint64_t pkg_stream_bytes_received(int slot);
 unsigned pkg_stream_active_connections(int slot);
 void pkg_stream_last_error(int slot, long *http_status, int *curl_code);
 

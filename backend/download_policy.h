@@ -29,4 +29,5 @@ static inline unsigned step_down_conns(unsigned cur) {
 unsigned host_rate_limit_cap(const char *host, unsigned requested);
 bool host_rate_limit_limited(const char *host);
 void host_rate_limit_record(const char *host, unsigned safe_conns);
+void host_rate_limit_success(const char *host, unsigned ok_conns);
 #endif
