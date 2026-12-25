@@ -364,6 +364,7 @@ static void replace_check(void) {
                 copy_text(job->resolved_url, sizeof job->resolved_url, final_url);
             else
                 OPENSSL_cleanse(job->resolved_url, sizeof job->resolved_url);
+            state_save_locked();
             copy_text(job_id, sizeof job_id, job->id);
             queued = true;
         }
@@ -555,8 +556,10 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                                                                 p->split_part ? false : (p->fallback_direct ? true : auto_install),
                                                                 after, error, sizeof error, &job);
                 if ((code == 200 || code == 201) && job) {
-                    if (p->final_url[0])
+                    if (p->final_url[0]) {
                         copy_text(job->resolved_url, sizeof job->resolved_url, p->final_url);
+                        state_save_locked();
+                    }
                     copy_text(job_id, sizeof job_id, job->id);
                     queued = true;
                     if (p->fallback_direct) fallback_count++;

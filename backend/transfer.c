@@ -1616,14 +1616,15 @@ static int fallback_stream_to_direct_locked(Job *j, long http_status, int curl_c
     bool valid_url = !strcmp(j->release.source, "link") ? link_release_valid(&j->release)
                                                         : link_url_allowed(j->release.url);
     if (!valid_url) {
-        copy_text(err, cap,
-                  "This server rejected byte ranges (HTTP 416). Use an HTTPS link to download normally.");
+        copy_text(err, cap, http_status == 200
+            ? "This server doesn't support byte ranges. Use an HTTPS link to download normally."
+            : "This server rejected byte ranges (HTTP 416). Use an HTTPS link to download normally.");
         return -1;
     }
     Storage drives[ORBIT_MAX_STORAGE];
     size_t count = storage_list(drives);
     Storage chosen = {0};
-    bool found = false;
+    bool found = false, saw_space = false, saw_conflict = false;
     uint64_t need = job_space_needed(&j->release);
     /* Prefer orbit.preferred_storage, then internal, then any drive with room. */
     for (int pass = 0; pass < 3 && !found; pass++) {
@@ -1633,6 +1634,7 @@ static int fallback_stream_to_direct_locked(Job *j, long http_status, int curl_c
             if (pass == 1 && strcmp(drives[i].id, "internal"))
                 continue;
             if (!job_space_fits_locked(&drives[i], need)) continue;
+            saw_space = true;
             Job probe = {0};
             copy_text(probe.storage_id, sizeof probe.storage_id, drives[i].id);
             copy_text(probe.root, sizeof probe.root, drives[i].root);
@@ -1643,26 +1645,31 @@ static int fallback_stream_to_direct_locked(Job *j, long http_status, int curl_c
             for (size_t k = 0; k < orbit.job_count; k++) {
                 const Job *other = &orbit.jobs[k];
                 if (other != j && other->id[0] && strcmp(other->status, "complete") &&
+                    (strcmp(other->status, "cancelled") || job_resumable_cancel_locked(other)) &&
                     job_paths_overlap(other, &probe)) {
                     overlap = true;
                     break;
                 }
             }
-            if (overlap) continue;
+            if (overlap) { saw_conflict = true; continue; }
             int dir = storage_open(&probe);
             if (dir < 0) continue;
             char partial[192];
             snprintf(partial, sizeof partial, "%s.part", probe.filename);
             struct stat st;
-            bool ok = fstatat(dir, probe.filename, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
+            bool file_exists = !(fstatat(dir, probe.filename, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT);
+            bool ok = !file_exists;
             if (ok && fstatat(dir, partial, &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 if (S_ISREG(st.st_mode) && st.st_size == 0)
                     ok = !unlinkat(dir, partial, 0) || errno == ENOENT;
-                else
+                else {
                     ok = false;
+                    file_exists = true;
+                }
             } else if (ok) {
                 ok = errno == ENOENT;
             }
+            if (file_exists) saw_conflict = true;
             if (ok && storage_check_writable(dir)) ok = false;
             close(dir);
             if (ok) {
@@ -1673,8 +1680,15 @@ static int fallback_stream_to_direct_locked(Job *j, long http_status, int curl_c
         }
     }
     if (!found) {
-        copy_text(err, cap,
-                  "This server rejected byte ranges (HTTP 416), and there isn't enough free space on storage for a normal download.");
+        const char *prefix = http_status == 200
+            ? "This server doesn't support byte ranges"
+            : "This server rejected byte ranges (HTTP 416)";
+        if (saw_conflict)
+            snprintf(err, cap, "%s, and a file with this name already exists on storage.", prefix);
+        else if (!saw_space)
+            snprintf(err, cap, "%s, and there isn't enough free space on storage for a normal download.", prefix);
+        else
+            snprintf(err, cap, "%s, and Orbit couldn't write to storage for a normal download.", prefix);
         return -1;
     }
     j->stream_task[0] = 0;
@@ -1775,12 +1789,12 @@ static void run_stream_job(Job *j) {
             probe_url = resolved.url;
             if (pkg_stream_probe(probe_url, resolved.source, &j->cancel, &meta, err, sizeof err) != 0) {
                 upstream_http = meta.http_status;
-                probe_no_range = (meta.http_status == 416 || meta.http_status == 200);
+                probe_no_range = meta.unsupported_range;
                 goto finish;
             }
         } else {
             upstream_http = meta.http_status;
-            probe_no_range = (meta.http_status == 416 || meta.http_status == 200);
+            probe_no_range = meta.unsupported_range;
             goto finish;
         }
     }
@@ -1993,7 +2007,8 @@ finish:
     bool want_cancel = atomic_load(&j->cancel);
     bool want_pause = !want_cancel && (atomic_load(&j->pause) || atomic_load(&orbit.stop));
     bool want_416_fallback = !done && !want_cancel && !want_pause && !keep_saved_on_mismatch &&
-                             (upstream_http == 416 || upstream_curl == CURLE_RANGE_ERROR || probe_no_range);
+                             (upstream_http == 416 || upstream_curl == CURLE_RANGE_ERROR ||
+                              (probe_no_range && !resuming));
     bool fatal_bgft = ((uint32_t)bgft_error == 0x80990004u ||
                        (uint32_t)bgft_error == 0x80990088u ||
                        (uint32_t)bgft_error == 0x80990015u ||

@@ -16,6 +16,7 @@
 typedef struct {
     int64_t size;
     long http_status;
+    bool unsupported_range;
     char content_id[49];
     char title_id[10];
     char package_type[8]; /* "PS4GD", "PS4AC", "PS4AL", or "PS4DP" */

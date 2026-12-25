@@ -188,6 +188,8 @@ static cJSON *job_json(const Job *j, bool private_fields) {
         if (j->stream_token[0]) S("streamToken", stream_token);
         if (j->stream_content_id[0]) S("streamContentId", stream_content_id);
         if (j->force_single) cJSON_AddBoolToObject(o, "forceSingle", true);
+        if (j->resolved_url[0] && strcmp(j->status, "complete") && strcmp(j->status, "cancelled"))
+            S("resolvedUrl", resolved_url);
         if (!strcmp(j->delivery, "torbox")) {
             S("debridAccount", debrid_account);
             cJSON_AddNumberToObject(o, "debridId", (double)j->debrid_id);
@@ -594,6 +596,14 @@ int state_load(void) {
         if (scid[0] && strlen(scid) < sizeof j->stream_content_id)
             copy_text(j->stream_content_id, sizeof j->stream_content_id, scid);
         j->force_single = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "forceSingle"));
+        const char *rurl = json_text(x, "resolvedUrl");
+        if (rurl[0] && strlen(rurl) < sizeof j->resolved_url &&
+            strcmp(j->status, "complete") && strcmp(j->status, "cancelled")) {
+            bool ok = !strcmp(j->delivery, "stream")
+                          ? link_stream_url_allowed(rurl)
+                          : link_url_allowed(rurl);
+            if (ok) copy_text(j->resolved_url, sizeof j->resolved_url, rurl);
+        }
         if (!strcmp(delivery, "torbox")) {
             const cJSON *web = cJSON_GetObjectItemCaseSensitive(x, "debridId"),
                         *file = cJSON_GetObjectItemCaseSensitive(x, "debridFile");

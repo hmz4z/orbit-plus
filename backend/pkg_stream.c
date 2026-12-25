@@ -305,6 +305,8 @@ static size_t probe_headers(char *data, size_t size, size_t count, void *opaque)
         copy_text(ctx->disposition, sizeof ctx->disposition, buf);
     } else if (klen == 12 && !strncasecmp(data, "Content-Type", 12)) {
         copy_text(ctx->content_type, sizeof ctx->content_type, buf);
+        for (char *p = ctx->content_type; *p; p++)
+            *p = (char)tolower((unsigned char)*p);
     }
     return n;
 }
@@ -387,11 +389,13 @@ int pkg_stream_probe(const char *url, const char *source, atomic_bool *cancel,
         return -1;
     }
     if (ctx.status == 200) {
+        out->unsupported_range = true;
         copy_text(error, cap,
                   "This server doesn't support byte ranges for direct install. Download the file normally instead.");
         return -1;
     }
     if (ctx.status == 416) {
+        out->unsupported_range = true;
         copy_text(error, cap, "This link does not point to a valid PS4 PKG file.");
         return -1;
     }
