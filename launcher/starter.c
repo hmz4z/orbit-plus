@@ -174,7 +174,7 @@ int main(void) {
     log_open();
     if (loader_port_answers(PORT_ORBIT)) {
         say("Orbit already answers on %d", PORT_ORBIT);
-        notify("Orbit Store is already running. Open its home-screen icon.");
+        notify("Orbit Plus is already running. Open its home-screen icon.");
         return 0;
     }
     if (!readable(SERVICE)) {

@@ -622,7 +622,7 @@ export function Details({
           {release.sourceId === "akirabox" || release.sourceId === "vikingfile" ? t("Orbit returns automatically when the file is ready. Follow progress in Downloads.") : rich(
             "Return to {app}. Open {downloads} to follow progress once Orbit has checked the file.",
             {
-              app: <strong>Orbit Store</strong>,
+              app: <strong>Orbit Plus</strong>,
               downloads: <strong>{t("Downloads")}</strong>,
             },
           )}

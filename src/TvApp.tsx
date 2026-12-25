@@ -164,7 +164,7 @@ export function TvApp() {
                   {
                     path: (
                       <b>
-                        {status.installedPath || "/user/app/ORBT00002"}
+                        {status.installedPath || "/user/app/ORBP00001"}
                       </b>
                     ),
                     version: status.latestVersion,
@@ -211,7 +211,7 @@ export function TvApp() {
               <strong>{t("TV app installed")}</strong>
               <p>
                 {t(
-                  "Orbit Store appears on your Games row shortly. If the tile doesn’t appear, or an update still opens the old version, restart the console.",
+                  "Orbit Plus appears on your Games row shortly. If the tile doesn’t appear, or an update still opens the old version, restart the console.",
                 )}
               </p>
             </div>
@@ -222,7 +222,7 @@ export function TvApp() {
                 "The TV app is installed as the folder {path}. Keep updating that copy yourself, or remove the folder to let Orbit install and update it.",
                 {
                   path: (
-                    <b>{status.installedPath || "/data/homebrew/ORBT00002"}</b>
+                    <b>{status.installedPath || "/data/homebrew/ORBP00001"}</b>
                   ),
                 },
               )}
@@ -263,7 +263,7 @@ export function TvApp() {
           rich(
             "To install it yourself, copy {file} to your PS4 and install it with your package installer.",
             {
-              file: <b>orbit_store_ps4.pkg</b>,
+              file: <b>orbit_plus_ps4.pkg</b>,
             },
           )}
       </p>

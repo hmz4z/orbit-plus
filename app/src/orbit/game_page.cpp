@@ -77,7 +77,7 @@ std::vector<std::string> provider_steps(const Release &release, bool related)
                 : tr("2. On {provider}, complete any verification and select Download.", {{"provider", release.provider}}),
             release.source_id == "akirabox" || release.source_id == "vikingfile"
                 ? tr("Orbit returns automatically when the file is ready. Follow progress in Downloads.")
-                : tr("3. Return to the Orbit Store app. Orbit checks the file and adds it to Downloads.")};
+                : tr("3. Return to the Orbit Plus app. Orbit checks the file and adds it to Downloads.")};
 }
 }
 

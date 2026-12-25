@@ -3,7 +3,6 @@ import { api } from "./api";
 import { t } from "./i18n";
 
 export type VikingPassStatus = { saved: boolean; state: "none" | "signed-in" | "signed-out" | "unknown"; busy: boolean };
-const PASS_GUIDE = "https://github.com/hmz4z/orbit-plus/blob/main/guides/vikingfile.md#use-a-pass-from-another-device";
 
 type Status = { id: string; vikingAccountAvailable?: boolean; vikingBrowserState?: string; accountPage?: boolean; active: boolean; state: string; message: string };
 
@@ -100,7 +99,6 @@ export function VikingPass() {
       <label className="field" htmlFor="viking-pass">{t("Sign-in pass (PHPSESSID)")}</label>
       <input id="viking-pass" type="password" autoComplete="off" spellCheck={false} value={value}
         disabled={busy || !status} onChange={e => setValue(e.target.value)} />
-      <p className="fine"><a href={PASS_GUIDE} target="_blank" rel="noreferrer">{t("How to copy the pass")}</a></p>
       <div className="dialog-actions">
         <button type="submit" disabled={busy || !status || !value.trim()}>{sending ? t("Checking…") : t("Save pass")}</button>
         {status?.saved && <button type="button" disabled={busy} onClick={() => void act({ action: "check" })}>{t("Check pass")}</button>}

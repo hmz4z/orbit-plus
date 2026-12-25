@@ -1129,7 +1129,7 @@ TvAppStatus parse_tv_app(const json::Value &value)
     status.installed_version = value.text("installedVersion");
     status.installed_path = value.text("installedPath");
     if (status.installed_path.empty() && status.installed == "folder")
-        status.installed_path = "/data/homebrew/ORBT00002";
+        status.installed_path = "/data/homebrew/ORBP00001";
     status.latest_version = value.text("latestVersion");
     status.service_version = value.text("serviceVersion");
     status.checksum = value.text("checksum");

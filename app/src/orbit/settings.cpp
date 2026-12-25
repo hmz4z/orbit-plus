@@ -341,7 +341,7 @@ SettingsScreen::UpdateOrbit SettingsScreen::update_orbit() const
         one.action = Kind::close_app;
         one.label = tr("Close and reopen");
         one.summary = tr("TV app {version} is installed", {{"version", service.tv_app_updated}});
-        one.status = tr("Close Orbit Store (press the PS button, then Close Application) and "
+        one.status = tr("Close Orbit Plus (press the PS button, then Close Application) and "
                         "open it again from your Games row. If version {running} still opens, "
                         "restart your PS4.",
                         {{"running", running_app}});
@@ -1110,7 +1110,7 @@ void SettingsScreen::build_updates(Pane &pane) const
     const std::string running = app_release_version(ctx_.app_version);
     const bool tv_sending = result.busy && (result.setting == Setting::tv_check ||
                                             result.setting == Setting::tv_install);
-    pane.begin_card(tr("TV app"), tr("Orbit Store for TV, the app you\xE2\x80\x99re using now."));
+    pane.begin_card(tr("TV app"), tr("Orbit Plus for TV, the app you\xE2\x80\x99re using now."));
     pane.version_row(tr("This app"), running.empty() ? tr("Unknown") : running);
     const bool tv_newer = !tv.latest_version.empty() && !running.empty() &&
                           starter::compare_versions(tv.latest_version, running) > 0;
@@ -1187,7 +1187,7 @@ void SettingsScreen::build_updates(Pane &pane) const
         {
             const std::string version = tv_waiting ? tv.installed_version : tv.latest_version;
             pane.notice(tr("TV app {version} is installed", {{"version", version}}),
-                        tr("Close Orbit Store (press the PS button, then Close Application) and "
+                        tr("Close Orbit Plus (press the PS button, then Close Application) and "
                            "open it again from your Games row. If version {running} still opens, "
                            "restart your PS4.",
                            {{"running", running}}));

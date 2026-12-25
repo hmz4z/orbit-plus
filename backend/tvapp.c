@@ -24,9 +24,9 @@
 #define FEED "https://raw.githubusercontent.com/hmz4z/orbit-plus/main/tv-app.json"
 #define RELEASE_BASE "https://github.com/hmz4z/orbit-plus/releases/download/"
 #define ASSET_HOST "https://release-assets.githubusercontent.com/"
-#define NAME "orbit_store_ps4.pkg"
-#define TITLE_ID "ORBT00002"
-#define CONTENT_ID "UP9000-" TITLE_ID "_00-ORBITSTORETV0001"
+#define NAME "orbit_plus_ps4.pkg"
+#define TITLE_ID "ORBP00001"
+#define CONTENT_ID "UP9000-" TITLE_ID "_00-ORBITPLUSTV00001"
 #define ORBIT_DIR "/data/orbit-store"
 #define RECORD ORBIT_DIR "/tv-app.json"
 #define RECEIPT ORBIT_DIR "/tv-app-install.json"
@@ -684,7 +684,7 @@ static int replace_installed(const char *staged, InstallReceipt *receipt, bool *
     int running = probe_app_running(TITLE_ID);
     orbit_trace("tv app: replacing, running %d", running);
     if (running > 0 && probe_app_close(TITLE_ID)) {
-        copy_text(error, cap, "Orbit could not close the TV app to update it. Close Orbit Store, then update again from Orbit in your browser. Nothing was changed.");
+        copy_text(error, cap, "Orbit could not close the TV app to update it. Close Orbit Plus, then update again from Orbit in your browser. Nothing was changed.");
         return -1;
     }
     *reopen = running > 0;
@@ -699,7 +699,7 @@ static int replace_installed(const char *staged, InstallReceipt *receipt, bool *
         if (package_platform_installed(TITLE_ID, &present)) present = true;
         if (present) nanosleep(&(struct timespec){.tv_nsec = 500 * 1000 * 1000}, NULL);
     }
-    code = package_platform_submit(staged, "Orbit Store", CONTENT_ID, receipt->task, error, cap);
+    code = package_platform_submit(staged, "Orbit Plus", CONTENT_ID, receipt->task, error, cap);
     orbit_trace("tv app: installing new copy 0x%08x", (unsigned)code);
     if (code)
         snprintf(error, cap, "The old TV app was removed, but the PS4 could not install the new one (0x%08x). "
@@ -774,7 +774,7 @@ static int install(char *error, size_t cap) {
         copy_text(error, cap, "Could not save TV app installation progress. Nothing was submitted."); return -1;
     }
     set_phase("installing");
-    int code = package_platform_submit(staged, "Orbit Store", CONTENT_ID, receipt.task, error, cap);
+    int code = package_platform_submit(staged, "Orbit Plus", CONTENT_ID, receipt.task, error, cap);
     bool reopen = false, present = false;
     if (refused_as_installed(code) && selected.exists &&
         !package_platform_installed(TITLE_ID, &present) && present) {

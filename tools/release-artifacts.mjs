@@ -8,7 +8,7 @@ export function validateArtifacts({ status, packageVersion, header, param, commi
   if (!/^\d{2}\.\d{3}\.\d{3}$/.test(param.contentVersion || '')) fail('Invalid TV content version');
   if (!/^[0-9]{2}\.[0-9]{2}$/.test(param.appVersion || '')) fail('Invalid PS4 application version');
   const tvVersion = param.contentVersion.split('.').map(Number).join('.');
-  if (tvVersion !== status.tvAppVersion || param.titleId !== 'ORBT00002') fail('TV app release metadata does not match');
+  if (tvVersion !== status.tvAppVersion || param.titleId !== 'ORBP00001') fail('TV app release metadata does not match');
   if (payload.subarray(0, 4).toString('hex') !== '7f454c46') fail('Invalid ELF artifact');
   if (!payload.includes(Buffer.from(`Orbit-Store/${status.version}\0`))) fail('ELF has the wrong version');
   if (image.length < 4096 || image.length > 256 * 1024 * 1024 || image.readUInt32BE(0) !== 0x7f434e54)
@@ -20,8 +20,8 @@ export function validateArtifacts({ status, packageVersion, header, param, commi
   if (verification.shaderAssetsVerified !== true)
     fail('The PS4 package has no verified Piglet shader assets. Complete shader capture before release.');
   return {
-    name: 'Orbit Store for TV', filename: 'orbit_store_ps4.pkg', version: tvVersion,
-    url: `https://github.com/hmz4z/orbit-plus/releases/download/v${status.version}/orbit_store_ps4.pkg`,
+    name: 'Orbit Plus for TV', filename: 'orbit_plus_ps4.pkg', version: tvVersion,
+    url: `https://github.com/hmz4z/orbit-plus/releases/download/v${status.version}/orbit_plus_ps4.pkg`,
     checksum: sha256(image), size: image.length,
     // Verified above to be the service inside this package: updating both parts downloads once.
     serviceVersion: status.version,

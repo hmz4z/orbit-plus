@@ -1,7 +1,7 @@
 # PS4 Internet Browser shortcut
 
 The payload embeds `build/orbit-browser.pkg`, a real PS4 package for project title
-`ORBT00001`. Its eboot opens the Internet Browser at Orbit's configured loopback
+`ORBP00002`. Its eboot opens the Internet Browser at Orbit's configured loopback
 address. It opens the running service; it does not load the service itself.
 
 `launcher/tools/build.sh` builds the eboot and SFO, packages them with OpenOrbis,

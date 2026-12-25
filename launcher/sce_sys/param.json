@@ -1,13 +1,13 @@
 {
   "applicationCategoryType": 0,
-  "titleId": "ORBT00001",
+  "titleId": "ORBP00002",
   "localizedParameters": {
     "defaultLanguage": "en-US",
     "en-US": {
-      "titleName": "Orbit Store Browser"
+      "titleName": "Orbit Plus Browser"
     }
   },
-  "contentId": "UP9000-ORBT00001_00-ORBITBROWSER0001",
+  "contentId": "UP9000-ORBP00002_00-ORBITPLUSBROW001",
   "masterVersion": "01.00",
   "appVersion": "01.04",
   "requiredSystemSoftwareVersion": "0x05050000"

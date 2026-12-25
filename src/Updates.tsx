@@ -343,7 +343,7 @@ export function Updates({ onStopped }: { onStopped: () => void }) {
                   {status.updateAll && status.tvAppUpdated && !status.busy && (
                     <p>
                       {t(
-                        "TV app {version} is installed. Close Orbit Store on your PS4 (press the PS button, then Close Application) and open it again from your Games row.",
+                        "TV app {version} is installed. Close Orbit Plus on your PS4 (press the PS button, then Close Application) and open it again from your Games row.",
                         {
                           version: status.tvAppUpdated,
                         },

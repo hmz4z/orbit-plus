@@ -7,4 +7,5 @@ const png = new Resvg(svg, { fitTo: { mode: 'width', value: 512 }, font: { loadS
   .render()
   .asPng();
 writeFileSync(new URL('launcher/sce_sys/icon0.png', root), png);
-console.log('Exported 512 × 512 Orbit launcher icon');
+writeFileSync(new URL('app/sce_sys/icon0.png', root), png);
+console.log('Exported 512 × 512 Orbit Plus icons (launcher/sce_sys/icon0.png & app/sce_sys/icon0.png)');

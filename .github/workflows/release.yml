@@ -1,0 +1,214 @@
+name: Build and Release PS4 PKG
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<version> from package.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Read and verify version metadata
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          pkg = json.load(open("package.json"))
+          ver = pkg["version"]
+          param = json.load(open("app/sce_sys/param.json"))
+          header = open("backend/orbit.h").read()
+          assert f'#define ORBIT_VERSION "{ver}"' in header, f"backend/orbit.h version mismatch vs {ver}"
+          tv_ver = ".".join(str(int(x)) for x in param["contentVersion"].split("."))
+          assert tv_ver == ver, f"app/sce_sys/param.json contentVersion {tv_ver} != {ver}"
+          tag = os.environ.get("INPUT_TAG", "").strip()
+          if not tag:
+              ref = os.environ.get("GITHUB_REF_NAME", "")
+              tag = ref if ref.startswith("v") else f"v{ver}"
+          assert tag == f"v{ver}", f"Tag {tag} does not match package.json version v{ver}"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={ver}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"content_id={param['contentId']}\n")
+              out.write(f"prerelease={'true' if ver.startswith('0.') else 'false'}\n")
+          print(f"Building Orbit Plus {ver} ({tag}, {param['contentId']})")
+          PY
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Prepare combined PS4 SDK + payload Dockerfile for Buildx
+        run: |
+          sed 's|^FROM debian:trixie$|FROM debian:trixie AS orbit-sdk-ps4|' tools/Dockerfile.sdk.ps4 > /tmp/Dockerfile.ci
+          printf '\n' >> /tmp/Dockerfile.ci
+          sed 's|^FROM orbit-sdk-ps4:0.9-fw1400$|FROM orbit-sdk-ps4|' Dockerfile >> /tmp/Dockerfile.ci
+          grep -q '^FROM debian:trixie AS orbit-sdk-ps4$' /tmp/Dockerfile.ci
+          grep -q '^FROM orbit-sdk-ps4$' /tmp/Dockerfile.ci
+
+      - name: Build PS4 payload builder image (SDK + libs)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: /tmp/Dockerfile.ci
+          tags: orbit-build-ps4:0.2
+          load: true
+          cache-from: type=gha,scope=orbit-build-ps4
+          cache-to: type=gha,mode=max,scope=orbit-build-ps4
+
+      - name: Build PS4 TV app builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/Dockerfile
+          tags: orbit-app-build:0.2
+          load: true
+          cache-from: type=gha,scope=orbit-app-build
+          cache-to: type=gha,mode=max,scope=orbit-app-build
+
+      - name: Cache OpenOrbis, WebP, and archive toolchain downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/.deps
+            .deps
+          key: orbit-deps-${{ runner.os }}-${{ hashFiles('app/tools/setup-orbis-toolchain.sh', 'app/tools/setup-orbis-runtime.py', 'app/tools/setup-webp-dependencies.sh', 'tools/build-7zip.sh', 'tools/build-unrar.sh', 'tools/build-sqlite.py', 'tools/bootstrap.py') }}
+
+      - name: Bootstrap pinned build dependencies
+        run: |
+          mkdir -p .deps/elfldr
+          docker run --rm --network none --entrypoint cat orbit-build-ps4:0.2 /opt/elfldr/elfldr.elf > .deps/elfldr/elfldr.elf
+          python3 tools/bootstrap.py
+
+      - name: Build frontend and embedded assets
+        run: |
+          python3 -m venv .venv
+          npm ci
+          npm run build
+
+      - name: Build browser helper shortcut PKG
+        run: |
+          python3 tools/embed-launcher.py
+          docker run --rm --entrypoint bash \
+            -v "$PWD:/work" -w /work \
+            orbit-app-build:0.2 \
+            -c "bash launcher/tools/build.sh"
+
+      - name: Compile PS4 payload
+        run: |
+          docker run --rm --entrypoint bash \
+            -v "$PWD:/work" -w /work \
+            orbit-build-ps4:0.2 \
+            -c "make payload"
+
+      - name: Build and verify PS4 PKG
+        run: |
+          docker run --rm --entrypoint bash \
+            -v "$PWD:/work" -w /work \
+            -e "ORBIT_SOURCE_COMMIT=${{ github.sha }}" \
+            orbit-app-build:0.2 \
+            -c "make -C app pkg && bash app/tools/verify-package.sh"
+          sudo chown -R "$(id -u):$(id -g)" .deps app/.deps build app/build app/dist 2>/dev/null || true
+
+      - name: Stage release artifacts and update feeds
+        run: |
+          mkdir -p release-out
+          cp build/orbit_store.elf release-out/orbit_plus.elf
+          cp "app/dist/${{ steps.meta.outputs.content_id }}.pkg" release-out/orbit_plus_ps4.pkg
+          (cd release-out && sha256sum orbit_plus_ps4.pkg orbit_plus.elf > SHA256SUMS)
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ver = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          elf_bytes = Path("release-out/orbit_plus.elf").read_bytes()
+          pkg_bytes = Path("release-out/orbit_plus_ps4.pkg").read_bytes()
+          elf_sha = hashlib.sha256(elf_bytes).hexdigest()
+          pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
+          payloads = {
+              "name": "Orbit Plus",
+              "payloads": [{
+                  "name": "Orbit Plus (Beta)" if ver.startswith("0.") else "Orbit Plus",
+                  "filename": "orbit_plus.elf",
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/orbit_plus.elf",
+                  "description": "A modern PS4 download and package manager with a native TV app, resumable direct-stream installs and phone controls.",
+                  "version": tag,
+                  "category": "Utilities",
+                  "checksum": elf_sha,
+                  "receiveProtocol": 1,
+              }],
+          }
+          tv_app = {
+              "name": "Orbit Plus for TV",
+              "filename": "orbit_plus_ps4.pkg",
+              "version": ver,
+              "url": f"https://github.com/{repo}/releases/download/{tag}/orbit_plus_ps4.pkg",
+              "checksum": pkg_sha,
+              "size": len(pkg_bytes),
+              "serviceVersion": ver,
+          }
+          Path("release-out/payloads.json").write_text(json.dumps(payloads, indent=2) + "\n")
+          Path("release-out/tv-app.json").write_text(json.dumps(tv_app, indent=2) + "\n")
+          print("Generated release-out/payloads.json and release-out/tv-app.json")
+          PY
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          TITLE="Orbit Plus ${VER}"
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            TITLE="Orbit Plus ${VER} (Beta)"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-out/orbit_plus_ps4.pkg release-out/orbit_plus.elf release-out/SHA256SUMS --clobber
+            gh release edit "$TAG" --title "$TITLE" --prerelease=false --latest
+          else
+            gh release create "$TAG" \
+              release-out/orbit_plus_ps4.pkg \
+              release-out/orbit_plus.elf \
+              release-out/SHA256SUMS \
+              --title "$TITLE" \
+              --generate-notes \
+              --latest
+          fi
+
+      - name: Commit updated in-app update feeds to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp release-out/payloads.json release-out/tv-app.json .
+          if [ -n "$(git status --porcelain payloads.json tv-app.json)" ]; then
+            git add payloads.json tv-app.json
+            git commit -m "Update release feeds for ${{ steps.meta.outputs.tag }} [skip ci]"
+            git push origin main
+          fi

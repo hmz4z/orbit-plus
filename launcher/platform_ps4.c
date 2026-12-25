@@ -14,8 +14,8 @@
 #include <unistd.h>
 
 extern const unsigned char orbit_launcher_pkg[], orbit_launcher_pkg_end[];
-#define TITLE "ORBT00001"
-#define CONTENT "UP9000-" TITLE "_00-ORBITBROWSER0001"
+#define TITLE "ORBP00002"
+#define CONTENT "UP9000-" TITLE "_00-ORBITPLUSBROW001"
 #define PACKAGE "browser-shortcut.pkg"
 #define INTENT "browser-shortcut-task-v2"
 /* launcher/sce_sys/param.json appVersion; tests/launcher_platform.py checks it.
@@ -145,7 +145,7 @@ int orbit_launcher_ensure(int state_fd) {
         int res = poll_shortcut_task(state_fd, task, &poll_rc);
         if (res != -2) return res;
         /* Previous BGFT task is missing (e.g. after reboot or SceShellCore restart, 0x80990019).
-         * Confirm ORBT00001 is still absent, then clear stale intent and submit cleanly once. */
+         * Confirm ORBP00002 is still absent, then clear stale intent and submit cleanly once. */
         rc = package_platform_installed(TITLE, &installed);
         if (rc) return fail("shortcut-query", rc);
         if (installed) {
@@ -165,7 +165,7 @@ int orbit_launcher_ensure(int state_fd) {
     if (!saved) { close(fd); return fail("shortcut-intent-save", -1); }
     char path[1100], error[256] = {0};
     snprintf(path, sizeof path, "%s/" PACKAGE, orbit.state_dir);
-    rc = package_platform_submit(path, "Orbit Store Browser", CONTENT, task, error, sizeof error);
+    rc = package_platform_submit(path, "Orbit Plus Browser", CONTENT, task, error, sizeof error);
     if (rc) {
         close(fd); unlinkat(state_fd, INTENT, 0); fsync(state_fd);
         printf("Orbit browser shortcut: %s\n", error);

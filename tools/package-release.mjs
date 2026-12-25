@@ -56,25 +56,25 @@ function filesIn(directory, prefix='') {
 function checksums(names) {
   return names.map(name => `${sha256(readFileSync(`${out}${name}`))}  ${name}\n`).join('');
 }
-copyFileSync(artifact, `${out}orbit_store.elf`);
-copyFileSync(tvArtifact, `${out}orbit_store_ps4.pkg`);
-writeFileSync(`${out}orbit_store.elf.sha256`, `${sha256(payload)}  orbit_store.elf\n`);
-writeFileSync(`${out}orbit_store_ps4.pkg.sha256`, `${sha256(image)}  orbit_store_ps4.pkg\n`);
+copyFileSync(artifact, `${out}orbit_plus.elf`);
+copyFileSync(tvArtifact, `${out}orbit_plus_ps4.pkg`);
+writeFileSync(`${out}orbit_plus.elf.sha256`, `${sha256(payload)}  orbit_plus.elf\n`);
+writeFileSync(`${out}orbit_plus_ps4.pkg.sha256`, `${sha256(image)}  orbit_plus_ps4.pkg\n`);
 writeFileSync(`${out}tv-app.json`, JSON.stringify(tvFeed,null,2)+'\n');
-const payloadFeed = {name:'Orbit Store',payloads:[{
-  name:'Orbit Store (Beta)',filename:'orbit_store.elf',
-  url:`https://github.com/hmz4z/orbit-plus/releases/download/v${status.version}/orbit_store.elf`,
-  description:'A modern PS4 download manager with a native TV app, resumable downloads and phone controls.',
+const payloadFeed = {name:'Orbit Plus',payloads:[{
+  name:'Orbit Plus (Beta)',filename:'orbit_plus.elf',
+  url:`https://github.com/hmz4z/orbit-plus/releases/download/v${status.version}/orbit_plus.elf`,
+  description:'A modern PS4 download and package manager with a native TV app, resumable direct-stream installs and phone controls.',
   version:`v${status.version}`,category:'Utilities',checksum:sha256(payload),receiveProtocol:1,
 }]};
 writeFileSync(`${out}payloads.json`,JSON.stringify(payloadFeed,null,2)+'\n');
 writeFileSync(`${out}BUILD-INFO.json`,JSON.stringify({sourceCommit:commit,version:status.version,
   tvAppVersion:status.tvAppVersion,packageVerification:verification,
-  binaries:[{name:'orbit_store.elf',size:payload.length,sha256:sha256(payload)},
-    {name:'orbit_store_ps4.pkg',size:image.length,sha256:sha256(image)}]},null,2)+'\n');
+  binaries:[{name:'orbit_plus.elf',size:payload.length,sha256:sha256(payload)},
+    {name:'orbit_plus_ps4.pkg',size:image.length,sha256:sha256(image)}]},null,2)+'\n');
 // The versioned notes are the release text as published (install steps, downloads and
 // support button included); only the title and a review banner are added here.
-writeFileSync(`${out}RELEASE-NOTES.md`, `# Orbit Store ${status.version} (Beta)
+writeFileSync(`${out}RELEASE-NOTES.md`, `# Orbit Plus ${status.version} (Beta)
 
 ${review ? `UNRELEASED REVIEW BUNDLE. Outstanding gates: ${blockers.join(', ') || 'none'}. Do not publish this review folder.\n\n` : ''}${versionNotes}
 `);

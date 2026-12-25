@@ -7,7 +7,7 @@ eval "$(bash app/tools/setup-orbis-toolchain.sh)"
 toolchain=$OO_PS4_TOOLCHAIN
 gotools="$root/app/.deps/orbis/gotools/bin"
 build="$root/build/browser-shortcut"
-app="$build/ORBT00001"
+app="$build/ORBP00002"
 mkdir -p "$app/sce_sys" "$app/sce_module"
 cp "$toolchain/sce_module/libc.prx" "$toolchain/sce_module/libSceFios2.prx" "$app/sce_module/"
 clang-18 -target x86_64-pc-freebsd12-elf -O2 -Wall -Wextra -fPIC -ffunction-sections -fdata-sections -fno-plt \
@@ -23,9 +23,9 @@ OO_PS4_TOOLCHAIN="$toolchain" "$gotools/create-fself" -in "$build/eboot.elf" \
 python3 app/tools/make_sfo.py launcher/sce_sys/param.json "$app/sce_sys/param.sfo"
 cp launcher/sce_sys/icon0.png "$app/sce_sys/icon0.png"
 content_id=$(python3 -c 'import json; print(json.load(open("launcher/sce_sys/param.json"))["contentId"])')
-rm -f "$app/ORBT00001.gp4"
-"$gotools/create-gp4" -out "$app/ORBT00001.gp4" -content-id "$content_id" -path "$app"
+rm -f "$app/ORBP00002.gp4"
+"$gotools/create-gp4" -out "$app/ORBP00002.gp4" -content-id "$content_id" -path "$app"
 rm -f "$build/$content_id.pkg"
-DOTNET_ROLL_FORWARD=LatestMajor dotnet "$toolchain/pkgtool/PkgTool.Core.dll" pkg_build "$app/ORBT00001.gp4" "$build"
+DOTNET_ROLL_FORWARD=LatestMajor dotnet "$toolchain/pkgtool/PkgTool.Core.dll" pkg_build "$app/ORBP00002.gp4" "$build"
 DOTNET_ROLL_FORWARD=LatestMajor dotnet "$toolchain/pkgtool/PkgTool.Core.dll" pkg_validate "$build/$content_id.pkg"
 cp "$build/$content_id.pkg" "$root/build/orbit-browser.pkg"

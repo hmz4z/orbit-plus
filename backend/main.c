@@ -54,7 +54,7 @@ int pairing_notify(void) {
 #else
     char message[160];
     snprintf(message, sizeof message,
-             "Orbit Store pairing code: %s\nOpen Pair devices in Orbit to keep the code on screen.",
+             "Orbit Plus pairing code: %s\nOpen Pair devices in Orbit to keep the code on screen.",
              orbit.pair_code);
     return notify_console(message);
 #endif
@@ -125,7 +125,7 @@ static bool installer_handoff(const unsigned char *runtime, size_t size) {
     char actual_hex[65];
     if (!installer_runtime_valid(runtime, size, actual_hex, sizeof actual_hex)) {
         orbit_trace("installer: embedded runtime SHA-256 mismatch (got %s)", actual_hex);
-        notify_console("Orbit Store's installer copy was corrupted in memory.\nTry starting Orbit again.");
+        notify_console("Orbit Plus's installer copy was corrupted in memory.\nTry starting Orbit again.");
         close(lock);
         close(dir);
         exit(1);
@@ -366,9 +366,9 @@ int main(int argc, char **argv) {
                 notify_console("Orbit is running, but the replacement could not be fully saved. "
                                "Retry the update; the current session is unchanged.");
             } else {
-                puts("Orbit is already running. Open the Orbit Store icon; the current queue is "
+                puts("Orbit is already running. Open the Orbit Plus icon; the current queue is "
                      "unchanged.");
-                notify_console("Orbit Store is already running. Open its home-screen icon.");
+                notify_console("Orbit Plus is already running. Open its home-screen icon.");
             }
             return 0;
         }
@@ -412,7 +412,7 @@ int main(int argc, char **argv) {
     random_hex(random, 4);
     unsigned long code = strtoul(random, NULL, 16) % 1000000;
     snprintf(orbit.pair_code, sizeof orbit.pair_code, "%06lu", code);
-    printf("Orbit Store %s | %s | port %d\n", ORBIT_VERSION,
+    printf("Orbit Plus %s | %s | port %d\n", ORBIT_VERSION,
            orbit.desktop ? "DESKTOP PREVIEW (game transfers disabled)" : "PS4", orbit.port);
     printf("Pairing code: %s\n", orbit.pair_code);
     diagnostics_stage("pairing", "ok", 0);
@@ -455,7 +455,7 @@ int main(int argc, char **argv) {
     if (startup_result) {
         char message[200];
         snprintf(message, sizeof message,
-                 "Orbit Store cannot listen on TCP port %d. Check for another service using this "
+                 "Orbit Plus cannot listen on TCP port %d. Check for another service using this "
                  "port. No launcher changes were made.",
                  orbit.port);
         fprintf(stderr, "%s\n", message);
@@ -544,9 +544,9 @@ int main(int argc, char **argv) {
         snprintf(endpoint, sizeof endpoint, "http://%s:%d", address, orbit.port);
     else
         snprintf(endpoint, sizeof endpoint, "IP address unavailable; port %d", orbit.port);
-    snprintf(ready_message, sizeof ready_message, "Orbit Store %s | Pair: %s | %s", endpoint,
+    snprintf(ready_message, sizeof ready_message, "Orbit Plus %s | Pair: %s | %s", endpoint,
              orbit.pair_code,
-             !strcmp(orbit.launcher_status, "ready")   ? "Open the Orbit Store icon"
+             !strcmp(orbit.launcher_status, "ready")   ? "Open the Orbit Plus icon"
              : !strcmp(orbit.launcher_status, "error") ? "Icon setup failed; server is running"
                                                        : "Server ready");
     diagnostics_stage("notification", "started", 0);

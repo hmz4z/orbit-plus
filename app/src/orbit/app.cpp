@@ -31,7 +31,7 @@ constexpr float kTabGap = 6.0f;
 constexpr float kIcon = 56.0f; // .top-icon: 2.8 rem
 constexpr float kSearchX = 1724.0f;
 constexpr float kSettingsX = 1792.0f;
-constexpr const char *kBrand = "Orbit Store";
+constexpr const char *kBrand = "Orbit Plus";
 // How long the opening screen shows before "Orbit isn't running".
 constexpr float kOpeningGrace = 2.5f;
 
@@ -881,7 +881,7 @@ void App::draw_status(Frame &frame) const
         if (!offline)
         {
             const bool spin = starting_now(state);
-            pano::draw_splash(ctx_, list, spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Store\xE2\x80\xA6"),
+            pano::draw_splash(ctx_, list, spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Plus\xE2\x80\xA6"),
                               spin ? tr("Orbit keeps running in the background after you close this app.") : "", {}, {}, true);
             return;
         }
@@ -908,7 +908,7 @@ void App::draw_status(Frame &frame) const
         if (!offline)
         {
             const bool spin = starting_now(state);
-            cn::draw_status(ctx_, list, spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Store\xE2\x80\xA6"),
+            cn::draw_status(ctx_, list, spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Plus\xE2\x80\xA6"),
                             spin ? tr("Orbit keeps running in the background after you close this app.") : "", {}, {}, spin);
             return;
         }
@@ -941,7 +941,7 @@ void App::draw_status(Frame &frame) const
         if (!offline)
         {
             status.spin = starting_now(state);
-            status.title = status.spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Store\xE2\x80\xA6");
+            status.title = status.spin ? tr("Starting Orbit\xE2\x80\xA6") : tr("Opening Orbit Plus\xE2\x80\xA6");
             if (status.spin)
                 status.body = tr("Orbit keeps running in the background after you close this app.");
         }
@@ -993,7 +993,7 @@ void App::draw_status(Frame &frame) const
                      646.0f, 26.0f, ui::color::text2, ui::Align::center);
             return;
         }
-        ui::text(list, type.light, tr("Opening Orbit Store\xE2\x80\xA6"), 960.0f, 590.0f, 44.0f,
+        ui::text(list, type.light, tr("Opening Orbit Plus\xE2\x80\xA6"), 960.0f, 590.0f, 44.0f,
                  ui::color::text, ui::Align::center);
         return;
     }

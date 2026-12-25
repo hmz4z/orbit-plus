@@ -316,7 +316,7 @@ void startup_failure(const char *reason)
         {
             OrbisMsgDialogUserMessageParam message{};
             message.buttonType = ORBIS_MSG_DIALOG_BUTTON_TYPE_OK;
-            message.msg = "Orbit could not open its TV interface. Reinstall the complete Orbit Store TV package, or use Orbit in the Internet Browser.";
+            message.msg = "Orbit could not open its TV interface. Reinstall the complete Orbit Plus TV package, or use Orbit in the Internet Browser.";
             OrbisMsgDialogParam param{};
             param.baseParam.size = sizeof(param.baseParam);
             param.baseParam.magic = 0xc0d1a109u + static_cast<std::uint32_t>(

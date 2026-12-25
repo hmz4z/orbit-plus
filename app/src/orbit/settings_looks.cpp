@@ -710,7 +710,7 @@ xb::List SettingsScreen::rows_of(const std::vector<XbEntry> &entries) const
             row.title = tr("TV app");
             row.value = running.empty() ? std::string(tr("Unknown")) : running;
             row.dot = newer && !waiting;
-            row.text = tr("Orbit Store for TV, the app you\xE2\x80\x99re using now.");
+            row.text = tr("Orbit Plus for TV, the app you\xE2\x80\x99re using now.");
             if (!state.have_tv_app || !tv.available)
                 row.sub = state.have_tv_app            ? tr("Updates work with Orbit running on your PS4.")
                           : state.have_service_update ? tr("Checking for TV app updates needs Orbit 0.6.0 or later. Update the "
@@ -730,7 +730,7 @@ xb::List SettingsScreen::rows_of(const std::vector<XbEntry> &entries) const
             if (tv.phase == "downloading" && tv.size > 0.0)
                 row.bar = static_cast<float>(std::clamp(tv.received / tv.size, 0.0, 1.0));
             if (waiting || (tv.phase == "installed" && newer))
-                row.text += " " + tr("Close Orbit Store (press the PS button, then Close Application) and "
+                row.text += " " + tr("Close Orbit Plus (press the PS button, then Close Application) and "
                                      "open it again from your Games row. If version {running} still opens, "
                                      "restart your PS4.",
                                      {{"running", running}});
@@ -916,7 +916,7 @@ xb::List SettingsScreen::rows_of(const std::vector<XbEntry> &entries) const
             row.title = tr("Open browser version");
             row.text = std::string(tr("Auto-start and payload managers are in the browser version of Orbit.")) +
                        " " +
-                       tr("On this PS4, the browser version is the Orbit Store icon in your Media area. On a "
+                       tr("On this PS4, the browser version is the Orbit Plus icon in your Media area. On a "
                           "phone or computer, pair it under Pair a device.");
             break;
         default:

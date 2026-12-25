@@ -915,14 +915,14 @@ export default function App() {
         {orbit.error
           ? t("Orbit isn’t reachable")
           : !orbit.ready
-            ? t("Opening Orbit Store…")
+            ? t("Opening Orbit Plus…")
             : orbit.customSources?.customSourcesOnly
               ? t("No custom source games")
               : orbit.sources?.acknowledged
                 ? orbit.sources.enabled.length
                   ? t("No games from your selected sources")
                   : t("No sources enabled")
-                : t("Opening Orbit Store…")}
+                : t("Opening Orbit Plus…")}
       </h1>
       {orbit.error ? (
         <p>
@@ -1115,10 +1115,10 @@ export default function App() {
         <button
           className="brand"
           onClick={() => go("Discover")}
-          aria-label={t("Orbit Store home")}
+          aria-label={t("Orbit Plus home")}
         >
           <img src="/orbit.svg" alt="" />
-          Orbit Store
+          Orbit Plus
           <span className="beta-label">{t("Beta")}</span>
         </button>
         {/* A game page is its own screen: no tabs or tools, Circle or Back returns. */}

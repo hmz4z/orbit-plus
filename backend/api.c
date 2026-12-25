@@ -681,7 +681,7 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
     if (get && !strcmp(url, "/api/v1/system")) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddItemToObject(o, "power", power_status());
-        cJSON_AddStringToObject(o, "name", "Orbit Store");
+        cJSON_AddStringToObject(o, "name", "Orbit Plus");
         cJSON_AddStringToObject(o, "version", ORBIT_VERSION);
         cJSON_AddStringToObject(o, "instanceId", orbit.instance_id);
         cJSON_AddBoolToObject(o, "stopping", orbit_is_stopping());
@@ -799,10 +799,10 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
         int n = snprintf(
             script, sizeof script,
             "// ==UserScript==\n"
-            "// @name         Orbit Store PS4 Auto-Capture\n"
+            "// @name         Orbit Plus PS4 Auto-Capture\n"
             "// @namespace    https://github.com/hmz4z/orbit-plus\n"
             "// @version      " ORBIT_VERSION "\n"
-            "// @description  Sends the generated provider download link back to Orbit Store on PS4 after you complete verification.\n"
+            "// @description  Sends the generated provider download link back to Orbit Plus on PS4 after you complete verification.\n"
             "// @match        https://vik1ngf1le.online/f/*\n"
             "// @match        https://vikingfile.com/f/*\n"
             "// @match        https://vik1ngfile.site/f/*\n"

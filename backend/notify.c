@@ -194,5 +194,5 @@ void notify_custom_source_update(const char *name, const char *version) {
     deliver(NOTIFY_UPDATE_AVAILABLE, message, NTFY_UPDATE);
 }
 const char *notify_ntfy_test(void) {
-    return translate(MESSAGE("Orbit Store can send you notifications here."), system_language());
+    return translate(MESSAGE("Orbit Plus can send you notifications here."), system_language());
 }

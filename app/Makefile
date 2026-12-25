@@ -6,7 +6,7 @@
 #
 # The console build uses the pinned OpenOrbis FreeBSD toolchain: vanilla
 # clang targets x86_64-pc-freebsd12-elf, ld.lld links the OELF with link.x,
-# create-fself fake-signs it, and LibOrbisPkg wraps it into a ORBT00002.pkg.
+# create-fself fake-signs it, and LibOrbisPkg wraps it into a ORBP00001.pkg.
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := app
@@ -77,7 +77,7 @@ distclean: clean
 
 help:
 	@printf '%s\n' \
-	  'make            Build the PS4 app folder in dist/ORBT00002' \
+	  'make            Build the PS4 app folder in dist/ORBP00001' \
 	  'make pkg        Also build the installable .pkg in dist/' \
 	  'make preview    Render every screen on this machine to PNG' \
 	  'make test       Host unit tests (sanitizers on)' \

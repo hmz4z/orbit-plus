@@ -67,8 +67,8 @@ static time_t monotonic(void) {
     return clock_gettime(CLOCK_MONOTONIC, &now) ? 0 : now.tv_sec;
 }
 #endif
-#define HELPER_TITLE "ORBT00001"
-#define TV_TITLE "ORBT00002"
+#define HELPER_TITLE "ORBP00002"
+#define TV_TITLE "ORBP00001"
 #define HELPER_SECONDS 600
 #define VIKING_LOGIN "https://vikingfile.com/login"
 /* PS4 console builds open provider pages through the helper. A TV app's own
@@ -270,13 +270,14 @@ static bool capture(Release *r, char *etag, char *modified, bool *validated, boo
 
     const time_t deadline = monotonic() + HELPER_SECONDS;
     char url[sizeof session.captured] = {0};
-    bool want_stream = false;
+    bool want_stream = false, auto_stream = false;
     while (active() && monotonic() < deadline && !url[0]) {
         bool do_launch = false;
         pthread_mutex_lock(&orbit.mutex);
         if (session.captured[0]) {
             copy_text(url, sizeof url, session.captured);
             want_stream = session.submit_stream;
+            auto_stream = !session.submitted_remotely;
             memset(session.captured, 0, sizeof session.captured);
         } else if (session.ps4_launch_requested && !session.helper_launched) {
             session.ps4_launch_requested = false;
@@ -301,7 +302,7 @@ static bool capture(Release *r, char *etag, char *modified, bool *validated, boo
                 }
                 pthread_mutex_unlock(&orbit.mutex);
                 if (!remote) {
-                    copy_text(error, cap, "Orbit Store Browser could not open. Reinstall Orbit Store, then try again.");
+                    copy_text(error, cap, "Orbit Plus Browser could not open. Reinstall Orbit Plus, then try again.");
                     return false;
                 }
                 continue;
@@ -313,6 +314,7 @@ static bool capture(Release *r, char *etag, char *modified, bool *validated, boo
                 if (session.captured[0]) {
                     copy_text(url, sizeof url, session.captured);
                     want_stream = session.submit_stream;
+                    auto_stream = !session.submitted_remotely;
                     memset(session.captured, 0, sizeof session.captured);
                 }
                 pthread_mutex_unlock(&orbit.mutex);
@@ -328,7 +330,7 @@ static bool capture(Release *r, char *etag, char *modified, bool *validated, boo
                 }
                 pthread_mutex_unlock(&orbit.mutex);
                 if (!remote) {
-                    if (active()) copy_text(error, cap, "Orbit Store Browser did not open the download page. Return to Orbit and try again.");
+                    if (active()) copy_text(error, cap, "Orbit Plus Browser did not open the download page. Return to Orbit and try again.");
                     return false;
                 }
             }
@@ -347,13 +349,20 @@ static bool capture(Release *r, char *etag, char *modified, bool *validated, boo
         state_locked("validating", "Checking the selected file before adding it to Downloads…");
     pthread_mutex_unlock(&orbit.mutex);
     if (want_stream) {
-        if (pkg_stream_probe(url, "link", &session.cancel, stream_meta, error, cap) != 0)
+        char stream_err[256] = {0};
+        if (pkg_stream_probe(url, "link", &session.cancel, stream_meta, stream_err, sizeof stream_err) == 0) {
+            copy_text(r->url, sizeof r->url, stream_meta->final_url[0] ? stream_meta->final_url : url);
+            *validated = true;
+            *stream_queued = true;
+            memset(url, 0, sizeof url);
+            return true;
+        }
+        if (!auto_stream || atomic_load(&session.cancel) || session.stop) {
+            copy_text(error, cap, stream_err);
+            memset(url, 0, sizeof url);
             return false;
-        copy_text(r->url, sizeof r->url, stream_meta->final_url[0] ? stream_meta->final_url : url);
-        *validated = true;
-        *stream_queued = true;
-        memset(url, 0, sizeof url);
-        return true;
+        }
+        /* Helper-captured non-PKG or non-streamable link: fall back cleanly to Download & install. */
     }
     Release candidate = *r;
     copy_text(candidate.url, sizeof candidate.url, url);
@@ -460,7 +469,7 @@ static void *worker(void *unused) {
                 }
                 if (opened || !session.dialog_opened)
                     copy_text(session.native_failure, sizeof session.native_failure,
-                        "Orbit Store Browser could not open the sign-in page. Return to Orbit and try again.");
+                        "Orbit Plus Browser could not open the sign-in page. Return to Orbit and try again.");
                 else if (!session.stop && !orbit.stop) {
                     pthread_mutex_unlock(&orbit.mutex);
                     (void)viking_check_session(true, NULL);
@@ -788,7 +797,7 @@ int browser_action(const cJSON *input, char *error, size_t cap) {
                 copy_text(error, cap, "This is not the selected file's download link."); code = 400;
             } else {
                 copy_text(session.captured, sizeof session.captured, url);
-                session.submit_stream = false;
+                session.submit_stream = pkg_stream_eligible(&session.release, session.refresh_job.id[0] != 0);
                 session.submitted_remotely = false;
                 session.helper_open = false;
             }

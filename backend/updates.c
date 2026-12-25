@@ -249,7 +249,7 @@ static int check(char *error, size_t cap) {
         return rc;
     cJSON *payloads = cJSON_GetObjectItemCaseSensitive(feed, "payloads"), *entry, *selected = NULL;
     cJSON_ArrayForEach(entry, payloads) {
-        if (!strcmp(json_text(entry, "filename"), "orbit_store.elf")) {
+        if (!strcmp(json_text(entry, "filename"), "orbit_plus.elf")) {
             if (selected) {
                 selected = NULL;
                 break;
@@ -260,7 +260,7 @@ static int check(char *error, size_t cap) {
     const char *version = json_text(selected, "version"), *asset = json_text(selected, "url"),
                *hash = json_text(selected, "checksum");
     char expected[512];
-    snprintf(expected, sizeof expected, "%s%s/orbit_store.elf", RELEASE_BASE, version);
+    snprintf(expected, sizeof expected, "%s%s/orbit_plus.elf", RELEASE_BASE, version);
     if (!selected || !cJSON_IsArray(payloads) || compare_version(version, ORBIT_VERSION) < 0 ||
         (strcmp(asset, expected) && !test_url(asset)) || strlen(hash) != 64 ||
         strspn(hash, "0123456789abcdef") != 64) {

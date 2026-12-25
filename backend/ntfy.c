@@ -205,7 +205,7 @@ static long post(const Settings *s, const char *message, NtfyKind kind, bool abo
     snprintf(url, sizeof url, "%s/%s", s->server, s->topic);
     CURL *curl = curl_easy_init();
     if (!curl) return 0;
-    struct curl_slist *h = curl_slist_append(NULL, "Title: Orbit Store");
+    struct curl_slist *h = curl_slist_append(NULL, "Title: Orbit Plus");
     h = curl_slist_append(h, kind == NTFY_FAILED ? "Tags: warning" : kind == NTFY_UPDATE ? "Tags: arrow_up" : "Tags: white_check_mark");
     if (kind == NTFY_FAILED) h = curl_slist_append(h, "Priority: high");
     curl_easy_setopt(curl, CURLOPT_URL, url);

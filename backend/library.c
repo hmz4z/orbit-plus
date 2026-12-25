@@ -1612,7 +1612,7 @@ cJSON *library_snapshot(bool refresh) {
 /* Free up space: games whose source is on the drive at root and that ShadowMount can
  * delete for Orbit (a game installed from a package isn't one). */
 /* Orbit's own apps: the TV app and the Orbit Store Browser shortcut. Never offered. */
-static bool own_app(const char *id) { return !strcmp(id, "ORBT00001") || !strcmp(id, "ORBT00002"); }
+static bool own_app(const char *id) { return !strcmp(id, "ORBT00001") || !strcmp(id, "ORBT00002") || !strcmp(id, "ORBP00001") || !strcmp(id, "ORBP00002"); }
 /* PS4 games carry Sony's title ID prefixes; homebrew apps use their own, and an
  * app such as a payload manager is never offered for uninstalling. */
 static bool sony_title(const char *id) {
