@@ -57,6 +57,10 @@ typedef struct {
     atomic_bool cancelled;
     atomic_uint active_conns;
     atomic_uint active_segments;
+    atomic_uint active_chunk_mib;
+    atomic_uint active_ring_slots;
+    atomic_uint rate_limit_hits;
+    atomic_long rate_limit_status;
     atomic_uint_fast64_t bytes_sent;
     atomic_uint_fast64_t bytes_received;
     atomic_long last_http_status;
@@ -169,8 +173,13 @@ static uint64_t stream_launch_gap_base_ms(void) {
 #ifdef ORBIT_TEST
     return 50ULL;
 #else
-    return 4000ULL;
+    return 3000ULL;
 #endif
+}
+
+static unsigned chunk_bytes_to_mib(uint64_t bytes) {
+    if (!bytes) return 0;
+    return (unsigned)((bytes + 1048575ULL) / 1048576ULL);
 }
 
 static unsigned char *alloc_ring_arena(unsigned *io_slots, uint64_t *io_chunk) {
@@ -1009,8 +1018,8 @@ static bool launch_ring_chunk(CURLM *multi, RingChunk *rc, const char *active_ur
 static bool stream_range_parallel(StreamSlot *slot, const char *url, const char *fallback_url,
                                   const char *source, int64_t total,
                                   int client_fd, bool partial, bool keep_alive, int64_t start, int64_t end,
-                                  unsigned start_conns, unsigned max_conns, uint64_t chunk_bytes,
-                                  bool initial_paced) {
+                                  unsigned start_conns, unsigned solo_conns, unsigned max_conns,
+                                  uint64_t chunk_bytes, bool initial_paced) {
     unsigned n_slots = max_conns > PKG_STREAM_MAX_SEGMENTS ? PKG_STREAM_MAX_SEGMENTS : max_conns;
     if (chunk_bytes >= 12ULL * 1024ULL * 1024ULL && n_slots > 6U)
         n_slots = 6U;
@@ -1031,6 +1040,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     bool refreshed_url = false;
     unsigned url_gen = 0;
     unsigned init_limit = start_conns < 1 ? 1 : (start_conns > n_slots ? n_slots : start_conns);
+    unsigned solo_limit = solo_conns < init_limit ? init_limit : (solo_conns > n_slots ? n_slots : solo_conns);
     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)init_limit);
     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)init_limit);
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, 0L);
@@ -1099,6 +1109,8 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     send_flags |= MSG_NOSIGNAL;
 #endif
     atomic_store(&slot->active_segments, active_limit);
+    atomic_store(&slot->active_chunk_mib, chunk_bytes_to_mib(chunk_bytes));
+    atomic_store(&slot->active_ring_slots, n_slots);
 
     for (;;) {
         if (atomic_load(&server_stopping) || atomic_load(&slot->cancelled) || client_failed) {
@@ -1108,9 +1120,65 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
 
         uint64_t now_ms = monotonic_ms();
 
-        /* 1. Fill ring up to active_limit with consecutive chunks.
-         * Never let background slots steal RPM tokens while ring[head] is failed. */
+        /* If an overlapping metadata/PlayGo connection lowered start_conns and has
+         * since finished cleanly, restore the solo host ceiling immediately. */
+        if (!want_chunk_grow && !last_limit_ms && active_limit < solo_limit &&
+            atomic_load(&slot->active_conns) <= 1) {
+            active_limit = solo_limit;
+            atomic_store(&slot->active_segments, active_limit);
+            curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
+            curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
+        }
+
+        /* While waiting to upgrade to larger chunks, discard any unstarted trailing
+         * small chunks immediately instead of burning extra requests retrying them. */
+        while (want_chunk_grow && in_ring > 0) {
+            unsigned tail_idx = (head + in_ring - 1) % n_slots;
+            RingChunk *tail = &ring[tail_idx];
+            if (tail->in_multi || tail->done || tail->received > 0) break;
+            next_assign = tail->start;
+            tail->active = false;
+            tail->failed = false;
+            tail->retries = 0;
+            tail->retry_after_ms = 0;
+            in_ring--;
+        }
+
+        /* 1. Relaunch any failed chunks in strict ring order BEFORE assigning new
+         * tail chunks so lower-offset chunks are never starved behind newer ones.
+         * Always prioritize ring[head] (k == 0) so PS4 BGFT never hits its ~20s
+         * read timeout. */
         bool head_failed = in_ring > 0 && ring[head].failed;
+        bool any_backoff = (now_ms < cooldown_until_ms);
+        for (unsigned k = 0; k < in_ring; k++) {
+            if (head_failed && k > 0) break;
+            unsigned idx = (head + k) % n_slots;
+            RingChunk *rc = &ring[idx];
+            if (!rc->failed) continue;
+            bool ready = (k == 0)
+                             ? (now_ms >= rc->retry_after_ms)
+                             : (now_ms >= cooldown_until_ms && now_ms >= rc->retry_after_ms &&
+                                now_ms >= next_launch_ms && in_flight < active_limit);
+            if (ready) {
+                if (!launch_ring_chunk(multi, rc, active_url, url_gen)) {
+                    ok = false;
+                    break;
+                }
+                in_flight++;
+                if (k == 0) head_failed = false;
+                if (launch_gap_ms > 0) {
+                    next_launch_ms = now_ms + launch_gap_ms;
+                    any_backoff = true;
+                    break;
+                }
+            } else {
+                any_backoff = true;
+            }
+        }
+        if (!ok) break;
+
+        /* 2. Fill ring up to active_limit with consecutive new chunks.
+         * Never let background slots steal RPM tokens while ring[head] is failed. */
         while (!want_chunk_grow && !head_failed && now_ms >= cooldown_until_ms && now_ms >= next_launch_ms &&
                in_ring < active_limit && next_assign <= end) {
             unsigned idx = (head + in_ring) % n_slots;
@@ -1140,37 +1208,9 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
             }
         }
         if (!ok) break;
-
-        /* 2. Relaunch any failed chunks whose backoff elapsed. Always prioritize
-         * ring[head] (k == 0) so PS4 BGFT never hits its ~20s read timeout. */
-        bool any_backoff = (now_ms < cooldown_until_ms) ||
-                           (launch_gap_ms > 0 && now_ms < next_launch_ms &&
-                            !want_chunk_grow && !head_failed && in_ring < active_limit && next_assign <= end);
-        for (unsigned k = 0; k < in_ring; k++) {
-            if (head_failed && k > 0) break;
-            unsigned idx = (head + k) % n_slots;
-            RingChunk *rc = &ring[idx];
-            if (!rc->failed) continue;
-            bool ready = (k == 0)
-                             ? (now_ms >= rc->retry_after_ms)
-                             : (now_ms >= cooldown_until_ms && now_ms >= rc->retry_after_ms &&
-                                now_ms >= next_launch_ms && in_flight < active_limit);
-            if (ready) {
-                if (!launch_ring_chunk(multi, rc, active_url, url_gen)) {
-                    ok = false;
-                    break;
-                }
-                in_flight++;
-                if (launch_gap_ms > 0) {
-                    next_launch_ms = now_ms + launch_gap_ms;
-                    any_backoff = true;
-                    break;
-                }
-            } else {
-                any_backoff = true;
-            }
-        }
-        if (!ok) break;
+        if (launch_gap_ms > 0 && now_ms < next_launch_ms &&
+            !want_chunk_grow && !head_failed && in_ring < active_limit && next_assign <= end)
+            any_backoff = true;
 
         /* 3. Drive libcurl multi-handle. */
         int running = 0;
@@ -1196,6 +1236,11 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 rc->in_multi = false;
                 if (in_flight > 0) in_flight--;
 
+                bool large_chunks = chunk_bytes >= 8ULL * 1024ULL * 1024ULL;
+#ifdef ORBIT_TEST
+                if (target_large_chunk > 0 && chunk_bytes >= target_large_chunk)
+                    large_chunks = true;
+#endif
                 CURLcode res = msg->data.result;
                 if (res == CURLE_OK && !rc->bad_response && rc->received == rc->expected) {
                     if (using_fallback && !refreshed_url) {
@@ -1205,21 +1250,33 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                     rc->done = true;
                     rc->retries = 0;
                     clean_chunks++;
+                    uint64_t base_gap = stream_launch_gap_base_ms();
+                    if (large_chunks) {
+                        /* Isolated transient 416s should never accumulate across
+                         * healthy multi-MB chunks to collapse concurrency. */
+                        if (active_limit <= PKG_STREAM_MAX_SEGMENTS && limit_hits[active_limit] > 0)
+                            limit_hits[active_limit]--;
+                        if (clean_chunks >= 2U && launch_gap_ms > base_gap)
+                            launch_gap_ms = base_gap;
+                    }
                     uint64_t up_now = monotonic_ms();
                     unsigned need_chunks = active_limit * 2U;
                     if (need_chunks < 2U) need_chunks = 2U;
-                    if (chunk_bytes >= 12ULL * 1024ULL * 1024ULL && need_chunks > active_limit)
-                        need_chunks = active_limit;
+                    if (large_chunks && need_chunks > 2U)
+                        need_chunks = 2U;
                     if (need_chunks > aimd_chunks) need_chunks = aimd_chunks;
+                    uint64_t eff_aimd = aimd_interval;
+#ifndef ORBIT_TEST
+                    if (large_chunks && eff_aimd > 20000ULL) eff_aimd = 20000ULL;
+#endif
                     if (clean_chunks >= need_chunks &&
-                        (!last_limit_ms || up_now - last_limit_ms >= aimd_interval)) {
+                        (!last_limit_ms || up_now - last_limit_ms >= eff_aimd)) {
                         unsigned active_c = atomic_load(&slot->active_conns);
                         unsigned mult = active_c > 1 ? active_c : 1;
                         char host[128] = "";
                         link_host(active_url, host, sizeof host);
-                        uint64_t base_gap = stream_launch_gap_base_ms();
                         if (launch_gap_ms > base_gap)
-                            launch_gap_ms = launch_gap_ms > base_gap * 2ULL ? base_gap * 2ULL : base_gap;
+                            launch_gap_ms = base_gap;
                         if (active_limit < safe_ceiling) {
                             active_limit++;
                             clean_chunks = 0;
@@ -1238,8 +1295,9 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                             unsigned total_ok = active_limit * mult;
                             if (total_ok > PKG_STREAM_MAX_SEGMENTS) total_ok = PKG_STREAM_MAX_SEGMENTS;
                             host_rate_limit_success(host, total_ok);
+                            uint64_t ceil_wait = large_chunks ? eff_aimd : eff_aimd * 2ULL;
                             if (safe_ceiling < n_slots &&
-                                (!last_limit_ms || up_now - last_limit_ms >= aimd_interval * 2ULL)) {
+                                (!last_limit_ms || up_now - last_limit_ms >= ceil_wait)) {
                                 safe_ceiling++;
                                 if (safe_ceiling <= PKG_STREAM_MAX_SEGMENTS && limit_hits[safe_ceiling] > 0)
                                     limit_hits[safe_ceiling]--;
@@ -1276,11 +1334,14 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 bool spurious_416 = rc->status == 416 && rc->req_start < rc->total &&
                                     (rc->start + rc->expected - 1) < rc->total &&
                                     (!rc->have_cr || rc->cr_total == rc->total);
+                unsigned pressure_retries = large_chunks ? 2U : 1U;
                 bool conn_pressure = (res == CURLE_RECV_ERROR || res == CURLE_GOT_NOTHING ||
                                       res == CURLE_COULDNT_CONNECT) &&
-                                     rc->retries >= 1;
+                                     rc->retries >= pressure_retries;
                 uint64_t step_now = monotonic_ms();
                 if (spurious_416) {
+                    atomic_store(&slot->rate_limit_status, 416);
+                    atomic_fetch_add(&slot->rate_limit_hits, 1);
                     if (step_now >= cooldown_until_ms) {
                         cooldown_until_ms = step_now + stream_416_cooldown_ms();
                         next_launch_ms = cooldown_until_ms;
@@ -1291,8 +1352,6 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                             launch_gap_ms = base_gap;
                         else if (launch_gap_ms < base_gap * 2ULL)
                             launch_gap_ms = base_gap * 2ULL;
-                        else if (launch_gap_ms < base_gap * 3ULL)
-                            launch_gap_ms = base_gap * 3ULL;
 
                         char host[128] = "";
                         link_host(active_url, host, sizeof host);
@@ -1310,16 +1369,39 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                                 curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                                 curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
                             }
+                        } else if (large_chunks) {
+                            /* On large chunks each request spans ~20-40s, so isolated
+                             * edge 416s only need backoff; require 3 unrecovered hits
+                             * before stepping down by 1 (and 4 before dropping to 1). */
+                            if (active_limit <= PKG_STREAM_MAX_SEGMENTS)
+                                limit_hits[active_limit]++;
+                            unsigned need_hits = active_limit > 2U ? 3U : 4U;
+                            if (active_limit > 1U && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
+                                limit_hits[active_limit] >= need_hits) {
+                                if (active_limit > 2U && active_limit - 1U < safe_ceiling)
+                                    safe_ceiling = active_limit - 1U;
+                                active_limit--;
+                                unsigned active_c = atomic_load(&slot->active_conns);
+                                unsigned total_safe = active_limit * (active_c > 1 ? active_c : 1);
+                                if (total_safe > PKG_STREAM_MAX_SEGMENTS) total_safe = PKG_STREAM_MAX_SEGMENTS;
+                                if (total_safe >= 2U || (active_c <= 1 && limit_hits[2] >= 4U))
+                                    host_rate_limit_record(host, total_safe);
+                                atomic_store(&slot->active_segments, active_limit);
+                                curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
+                                curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
+                            } else {
+                                unsigned active_c = atomic_load(&slot->active_conns);
+                                unsigned total_cap = active_limit * (active_c > 1 ? active_c : 1);
+                                if (total_cap > 6U) total_cap = 6U;
+                                host_rate_limit_record(host, total_cap);
+                            }
                         } else {
                             if (active_limit <= PKG_STREAM_MAX_SEGMENTS)
                                 limit_hits[active_limit]++;
                             if (active_limit > 2 && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
                                 limit_hits[active_limit] >= 2 && active_limit - 1 < safe_ceiling)
                                 safe_ceiling = active_limit - 1;
-                            bool need_step = (chunk_bytes >= 12ULL * 1024ULL * 1024ULL)
-                                                 ? (active_limit > 1 && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
-                                                    limit_hits[active_limit] >= 2)
-                                                 : (active_limit > 2 || (active_limit == 2 && limit_hits[2] >= 2));
+                            bool need_step = active_limit > 2 || (active_limit == 2 && limit_hits[2] >= 2);
                             if (need_step) {
                                 active_limit = step_down_conns(active_limit);
                                 unsigned active_c = atomic_load(&slot->active_conns);
@@ -1330,14 +1412,15 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                                 atomic_store(&slot->active_segments, active_limit);
                                 curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                                 curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
-                            } else {
-                                unsigned cap = active_limit > 6U ? 6U : active_limit;
-                                host_rate_limit_record(host, cap);
                             }
                         }
                     }
-                } else if ((rate_limited || conn_pressure) && active_limit > 1) {
-                    if (!last_stepdown_ms || step_now - last_stepdown_ms >= 500ULL) {
+                } else if (rate_limited || (conn_pressure && active_limit > 1)) {
+                    if (rate_limited) {
+                        atomic_store(&slot->rate_limit_status, rc->status);
+                        atomic_fetch_add(&slot->rate_limit_hits, 1);
+                    }
+                    if (active_limit > 1 && (!last_stepdown_ms || step_now - last_stepdown_ms >= 500ULL)) {
                         last_stepdown_ms = step_now;
                         clean_chunks = 0;
                         last_limit_ms = step_now;
@@ -1346,10 +1429,13 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                         if (rate_limited && active_limit > 2 && active_limit <= PKG_STREAM_MAX_SEGMENTS &&
                             limit_hits[active_limit] >= 2 && active_limit - 1 < safe_ceiling)
                             safe_ceiling = active_limit - 1;
-                        bool can_step = active_limit > 2 || conn_pressure ||
-                                        (active_limit == 2 && limit_hits[2] >= 2);
+                        bool can_step = active_limit > 2 ||
+                                        (conn_pressure && !large_chunks) ||
+                                        (rate_limited && active_limit == 2 && limit_hits[2] >= 2);
                         if (can_step) {
-                            active_limit = step_down_conns(active_limit);
+                            active_limit = (conn_pressure && large_chunks && active_limit > 2U)
+                                               ? active_limit - 1U
+                                               : step_down_conns(active_limit);
                             unsigned active_c = atomic_load(&slot->active_conns);
                             unsigned total_safe = active_limit * (active_c > 1 ? active_c : 1);
                             if (total_safe > PKG_STREAM_MAX_SEGMENTS) total_safe = PKG_STREAM_MAX_SEGMENTS;
@@ -1367,7 +1453,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
 
                 bool fatal_http = rc->status == 401 || rc->status == 403 || rc->status == 404 ||
                                   rc->status == 410 || (rc->status == 416 && !spurious_416);
-                unsigned max_retries = rate_limited ? 6U : (spurious_416 ? 6U : 3U);
+                unsigned max_retries = rate_limited ? 6U : (spurious_416 ? 10U : 3U);
                 if (fatal_http || rc->bad_response || rc->retries >= max_retries) {
                     if (rc->status) atomic_store(&slot->last_http_status, rc->status);
                     atomic_store(&slot->last_curl_code, (int)res);
@@ -1458,7 +1544,18 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         /* 5. All requested bytes flushed cleanly? */
         if (in_ring == 0 && next_assign > end) break;
 
-        /* 5b. In-place upgrade to larger chunks once existing small chunks drain. */
+        /* 5b. Discard unstarted trailing chunks and upgrade in-place once active small chunks drain. */
+        while (want_chunk_grow && in_ring > 0) {
+            unsigned tail_idx = (head + in_ring - 1) % n_slots;
+            RingChunk *tail = &ring[tail_idx];
+            if (tail->in_multi || tail->done || tail->received > 0) break;
+            next_assign = tail->start;
+            tail->active = false;
+            tail->failed = false;
+            tail->retries = 0;
+            tail->retry_after_ms = 0;
+            in_ring--;
+        }
         if (want_chunk_grow && in_ring == 0 && next_assign <= end) {
             want_chunk_grow = false;
             uint64_t rem_bytes = (uint64_t)(end - next_assign + 1);
@@ -1485,12 +1582,16 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                     for (unsigned i = 0; i < n_slots; i++)
                         ring[i].buf = arena + (size_t)i * (size_t)chunk_bytes;
                     active_limit = n_slots > 4U ? 4U : n_slots;
+                    solo_limit = active_limit;
                     safe_ceiling = n_slots;
                     memset(limit_hits, 0, sizeof limit_hits);
                     clean_chunks = 0;
+                    launch_gap_ms = stream_launch_gap_base_ms();
                     last_limit_ms = monotonic_ms();
                     next_launch_ms = last_limit_ms;
                     atomic_store(&slot->active_segments, active_limit);
+                    atomic_store(&slot->active_chunk_mib, chunk_bytes_to_mib(chunk_bytes));
+                    atomic_store(&slot->active_ring_slots, n_slots);
                     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
                     continue;
@@ -1571,14 +1672,15 @@ static bool stream_range(StreamSlot *slot, const char *url, const char *fallback
         max_segs = 1;
     char host[128] = "";
     link_host(url, host, sizeof host);
-    unsigned start_segs = host_rate_limit_cap(host, max_segs);
+    unsigned solo_segs = host_rate_limit_cap(host, max_segs);
+    unsigned start_segs = solo_segs;
     if (active_c > 1 && start_segs > 1) {
         start_segs /= active_c;
         if (!start_segs) start_segs = 1;
     }
     if (max_segs >= 2 && req_len >= chunk_bytes * 2ULL) {
         return stream_range_parallel(slot, url, fallback_url, source, total, client_fd, partial, keep_alive,
-                                     start, end, start_segs, max_segs, chunk_bytes, paced);
+                                     start, end, start_segs, solo_segs, max_segs, chunk_bytes, paced);
     }
     return stream_range_single(slot, url, fallback_url, source, total, client_fd, partial, keep_alive, start, end);
 }
@@ -2111,6 +2213,10 @@ int pkg_stream_register(const char *url, const char *fallback_url, const char *s
     atomic_store(&s->cancelled, false);
     atomic_store(&s->active_conns, 0);
     atomic_store(&s->active_segments, start_c);
+    atomic_store(&s->active_chunk_mib, 0);
+    atomic_store(&s->active_ring_slots, 0);
+    atomic_store(&s->rate_limit_hits, 0);
+    atomic_store(&s->rate_limit_status, 0);
     atomic_store(&s->bytes_sent, 0);
     atomic_store(&s->bytes_received, 0);
     atomic_store(&s->last_http_status, 0);
@@ -2171,4 +2277,17 @@ void pkg_stream_last_error(int slot, long *http_status, int *curl_code) {
     if (slot < 0 || slot >= PKG_STREAM_SLOTS) return;
     if (http_status) *http_status = atomic_load(&slots[slot].last_http_status);
     if (curl_code) *curl_code = atomic_load(&slots[slot].last_curl_code);
+}
+
+void pkg_stream_telemetry(int slot, unsigned *chunk_mib, unsigned *ring_slots,
+                          unsigned *rate_hits, long *rate_status) {
+    if (chunk_mib) *chunk_mib = 0;
+    if (ring_slots) *ring_slots = 0;
+    if (rate_hits) *rate_hits = 0;
+    if (rate_status) *rate_status = 0;
+    if (slot < 0 || slot >= PKG_STREAM_SLOTS) return;
+    if (chunk_mib) *chunk_mib = atomic_load(&slots[slot].active_chunk_mib);
+    if (ring_slots) *ring_slots = atomic_load(&slots[slot].active_ring_slots);
+    if (rate_hits) *rate_hits = atomic_load(&slots[slot].rate_limit_hits);
+    if (rate_status) *rate_status = atomic_load(&slots[slot].rate_limit_status);
 }

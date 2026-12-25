@@ -62,5 +62,7 @@ uint64_t pkg_stream_bytes_sent(int slot);
 uint64_t pkg_stream_bytes_received(int slot);
 unsigned pkg_stream_active_connections(int slot);
 void pkg_stream_last_error(int slot, long *http_status, int *curl_code);
+void pkg_stream_telemetry(int slot, unsigned *chunk_mib, unsigned *ring_slots,
+                          unsigned *rate_hits, long *rate_status);
 
 #endif

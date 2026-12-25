@@ -1902,6 +1902,7 @@ static void run_stream_job(Job *j) {
     double last_move_t = last_t;
     uint64_t base_received = resuming ? (uint64_t)saved_received : 0;
     uint64_t last_rx_up = 0, last_sent = 0, last_cur = base_received;
+    unsigned last_chunk_mib = 0, last_ring_slots = 0, last_rate_hits = 0;
     double smooth_speed = 0.0;
     for (;;) {
         if (atomic_load(&j->cancel) || atomic_load(&j->pause) || atomic_load(&orbit.stop))
@@ -1976,11 +1977,23 @@ static void run_stream_job(Job *j) {
             }
 
             unsigned live_segs = pkg_stream_active_connections(slot);
+            unsigned chunk_mib = 0, ring_slots = 0, rate_hits = 0;
+            long rate_status = 0;
+            pkg_stream_telemetry(slot, &chunk_mib, &ring_slots, &rate_hits, &rate_status);
             pthread_mutex_lock(&orbit.mutex);
             j->total = meta.size;
             j->received = (int64_t)cur;
             if (speed_val >= 0) j->speed = speed_val;
             if (live_segs > 0) j->transfer_connections = live_segs;
+            if (chunk_mib > 0 && (chunk_mib != last_chunk_mib || ring_slots != last_ring_slots)) {
+                last_chunk_mib = chunk_mib;
+                last_ring_slots = ring_slots;
+                diagnostics_event_result_locked("stream-ring", j, (int)(chunk_mib * 100U + ring_slots));
+            }
+            if (rate_hits > last_rate_hits) {
+                last_rate_hits = rate_hits;
+                diagnostics_event_locked("stream-rate-limit", j, rate_status, 0);
+            }
             pthread_cond_broadcast(&orbit.changed);
             pthread_mutex_unlock(&orbit.mutex);
 
