@@ -122,12 +122,16 @@ static Event job_event(const Job *j) {
 void diagnostics_event_locked(const char *phase, const Job *j, long http_status, int curl_code) {
     Event e = job_event(j);
     if (!started) started = e.at;
-    e.phase = ALLOWED(phase, "startup", "catalogue-cache", "https", "saved-state", "process-identity", "pairing", "firmware", "listener", "listener-recovery", "download-worker", "launcher", "integrations", "catalogue", "updates", "library", "browser", "tv-app", "artwork", "notification", "ready", "shutdown", "browser-modules", "browser-user-service", "browser-launch", "browser-user-cleanup", "browser-native-identity", "browser-native-identity-cleanup", "browser-native-return", "queued", "pause", "resume", "retry", "cancel", "transfer-start", "transfer-end", "extract-start", "drive-recognised", "stream-install-end", "stream-fallback-direct", "range-fallback-single");
+    e.phase = ALLOWED(phase, "startup", "catalogue-cache", "https", "saved-state", "process-identity", "pairing", "firmware", "listener", "listener-recovery", "download-worker", "launcher", "integrations", "catalogue", "updates", "library", "browser", "tv-app", "artwork", "notification", "ready", "shutdown", "browser-modules", "browser-user-service", "browser-launch", "browser-user-cleanup", "browser-native-identity", "browser-native-identity-cleanup", "browser-native-return", "queued", "pause", "resume", "retry", "cancel", "transfer-start", "transfer-end", "extract-start", "drive-recognised", "stream-install-end", "stream-fallback-direct", "range-fallback-single", "stream-pause", "stream-resume-ok", "stream-resume-fail");
     e.http_status = http_status >= 100 && http_status <= 599 ? http_status : 0;
     e.curl_code = curl_code >= 0 && curl_code <= 999 ? curl_code : 0;
     events[event_next] = e;
     event_next = (event_next + 1) % EVENT_LIMIT;
     if (event_count < EVENT_LIMIT) event_count++;
+}
+void diagnostics_event_result_locked(const char *phase, const Job *j, int result) {
+    diagnostics_event_locked(phase, j, 0, 0);
+    events[(event_next + EVENT_LIMIT - 1) % EVENT_LIMIT].result = result;
 }
 #include <stdarg.h>
 #if !defined(ORBIT_DESKTOP)
@@ -178,7 +182,7 @@ static cJSON *event_json(const Event *e) {
     cJSON_AddNumberToObject(o, "download", e->download);
     cJSON_AddNumberToObject(o, "httpStatus", (double)e->http_status);
     cJSON_AddNumberToObject(o, "curlCode", e->curl_code);
-    if (!e->download) cJSON_AddNumberToObject(o, "result", e->result);
+    if (!e->download || e->result != 0) cJSON_AddNumberToObject(o, "result", e->result);
     cJSON_AddNumberToObject(o, "attempts", e->attempts);
     cJSON_AddNumberToObject(o, "connections", e->connections);
     cJSON_AddNumberToObject(o, "received", (double)e->received);

@@ -9,7 +9,7 @@
   },
   "applicationCategoryType": 0,
   "applicationDrmType": "free",
-  "appVersion": "01.22",
+  "appVersion": "01.23",
   "category": "gde",
   "attribute": 0,
   "attribute2": 0,
@@ -17,7 +17,7 @@
   "conceptId": "99177",
   "contentBadgeType": 1,
   "contentId": "UP9000-ORBT00002_00-ORBITSTORETV0001",
-  "contentVersion": "00.002.017",
+  "contentVersion": "00.002.018",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [

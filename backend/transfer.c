@@ -1613,10 +1613,15 @@ static void run_stream_job(Job *j) {
 
     if (resuming) {
         orbit_trace("stream-install: resuming %s (%s)", meta.content_id, saved_task);
-        if (package_platform_resume(saved_task) == 0) {
+        int rrc = package_platform_resume(saved_task);
+        pthread_mutex_lock(&orbit.mutex);
+        diagnostics_event_result_locked(rrc == 0 ? "stream-resume-ok" : "stream-resume-fail", j, rrc);
+        pthread_mutex_unlock(&orbit.mutex);
+        if (rrc == 0) {
             copy_text(task_id, sizeof task_id, saved_task);
         } else {
-            orbit_trace("stream-install: resume failed for %s; registering fresh task", saved_task);
+            orbit_trace("stream-install: resume failed for %s (0x%08x); registering fresh task",
+                        saved_task, (unsigned)rrc);
             (void)package_platform_cancel(saved_task);
             resuming = false;
             saved_received = 0;
@@ -1775,15 +1780,23 @@ finish:
     bool keep_for_resume = !done && !want_cancel && !want_416_fallback && !fatal_bgft &&
                            (task_id[0] || (resuming && saved_task[0]));
 
-    if (slot >= 0 && !done)
-        pkg_stream_cancel(slot);
-    if (!done && task_id[0]) {
-        if (keep_for_resume)
-            (void)package_platform_pause(task_id);
-        else
+    int pause_result = 0;
+    bool did_pause = false;
+    if (!done && task_id[0] && keep_for_resume) {
+        /* Pause BGFT FIRST while the loopback proxy slot is still serving so it
+         * checkpoints cleanly instead of aborting on an abrupt TCP disconnect. */
+        pause_result = package_platform_pause(task_id);
+        did_pause = true;
+        struct timespec settle = {.tv_sec = 0, .tv_nsec = 150000000L};
+        nanosleep(&settle, NULL);
+        if (slot >= 0) pkg_stream_cancel(slot);
+    } else {
+        if (slot >= 0 && !done)
+            pkg_stream_cancel(slot);
+        if (!done && task_id[0])
             (void)package_platform_cancel(task_id);
-    } else if (!done && want_cancel && saved_task[0]) {
-        (void)package_platform_cancel(saved_task);
+        else if (!done && want_cancel && saved_task[0])
+            (void)package_platform_cancel(saved_task);
     }
     if (slot >= 0)
         pkg_stream_unregister(slot);
@@ -1793,6 +1806,8 @@ finish:
 
     bool notify_done = false, notify_err = false, fell_back = false;
     pthread_mutex_lock(&orbit.mutex);
+    if (did_pause)
+        diagnostics_event_result_locked("stream-pause", j, pause_result);
     j->speed = 0;
     j->transfer_connections = 0;
     j->retry_worker = false;

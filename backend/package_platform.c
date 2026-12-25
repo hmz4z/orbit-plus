@@ -24,6 +24,7 @@ static int (*register_task)(Ps4BgftDownloadEx *, int *);
  * patch flag in the header) as a debug package, as ezRemote Client does. */
 static int (*register_url_task)(Ps4BgftDownload *, int *), (*register_url_patch)(Ps4BgftDownload *, int *);
 static int (*start_task)(int), (*stop_task)(int), (*pause_task)(int), (*resume_task)(int), (*unregister_task)(int);
+static int (*int_start_task)(int), (*int_stop_task)(int), (*int_pause_task)(int), (*int_resume_task)(int);
 static int (*get_progress)(int, Ps4BgftProgress *);
 static int (*app_init)(void), (*app_term)(void), (*app_exists)(const char *, int *);
 static bool bgft_initialized, app_initialized;
@@ -54,6 +55,10 @@ static int prepare_bgft(void) {
     stop_task = ps4_module_symbol(handle, "sceBgftServiceDownloadStopTask");
     pause_task = ps4_module_symbol(handle, "sceBgftServiceDownloadPauseTask");
     resume_task = ps4_module_symbol(handle, "sceBgftServiceDownloadResumeTask");
+    int_start_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadStartTask");
+    int_stop_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadStopTask");
+    int_pause_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadPauseTask");
+    int_resume_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadResumeTask");
     get_progress = ps4_module_symbol(handle, "sceBgftServiceDownloadGetProgress");
     unregister_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadUnregisterTask");
     register_url_task = ps4_module_symbol(handle, "sceBgftServiceIntDownloadRegisterTask");
@@ -235,11 +240,14 @@ int package_platform_pause(const char *result_id) {
     pthread_mutex_lock(&platform_lock);
     int code = prepare_bgft();
     if (!code) {
+        /* Never call stop_task here: on PS4 BGFT, StopTask aborts/resets the
+         * transfer instead of pausing it for resume. */
         if (pause_task) code = pause_task(task);
         else code = -1;
-        if (code && stop_task) code = stop_task(task);
+        if (code && int_pause_task) code = int_pause_task(task);
     }
     pthread_mutex_unlock(&platform_lock);
+    orbit_trace("install: pause task %d -> 0x%08x", task, (unsigned)code);
     return code;
 }
 int package_platform_resume(const char *result_id) {
@@ -247,12 +255,34 @@ int package_platform_resume(const char *result_id) {
     if (parse_bgft_task_id(result_id, &task)) return -1;
     pthread_mutex_lock(&platform_lock);
     int code = prepare_bgft();
+    Ps4BgftProgress progress = {0};
     if (!code) {
-        if (resume_task) code = resume_task(task);
-        else code = -1;
-        if (code && start_task) code = start_task(task);
+        /* Verify the task still exists in BGFT before trying to resume it. */
+        code = get_progress(task, &progress);
+        if (!code) {
+            int r = -1;
+            if (resume_task) r = resume_task(task);
+            if (r && int_resume_task) r = int_resume_task(task);
+            if (r && start_task) r = start_task(task);
+            if (r && int_start_task) r = int_start_task(task);
+            if (r) {
+                /* If BGFT reports INVALID_STATE because the task is already
+                 * active with no error, keep using it instead of cancelling. */
+                Ps4BgftProgress check = {0};
+                if (!get_progress(task, &check) && !check.error_result) {
+                    progress = check;
+                    r = 0;
+                }
+            }
+            code = r;
+        }
     }
     pthread_mutex_unlock(&platform_lock);
+    uint64_t rx = progress.length_total ? progress.transferred_total : progress.transferred;
+    uint64_t tot = progress.length_total ? progress.length_total : progress.length;
+    orbit_trace("install: resume task %d -> 0x%08x (rx=%llu/%llu err=0x%08x)",
+                task, (unsigned)code, (unsigned long long)rx, (unsigned long long)tot,
+                (unsigned)progress.error_result);
     return code;
 }
 int package_platform_cancel(const char *result_id) {
@@ -260,7 +290,10 @@ int package_platform_cancel(const char *result_id) {
     if (parse_bgft_task_id(result_id, &task)) return -1;
     pthread_mutex_lock(&platform_lock);
     int code = prepare_bgft();
-    if (!code && stop_task) (void)stop_task(task);
+    if (!code) {
+        int s = stop_task ? stop_task(task) : -1;
+        if (s && int_stop_task) (void)int_stop_task(task);
+    }
     if (!code && unregister_task) code = unregister_task(task);
     pthread_mutex_unlock(&platform_lock);
     return code;

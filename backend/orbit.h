@@ -25,7 +25,7 @@ int futimens(int fd, const struct timespec times[2]);
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
 #define ORBIT_DEFAULT_CONNECTIONS 8
-#define ORBIT_VERSION "0.2.17"
+#define ORBIT_VERSION "0.2.18"
 #define ORBIT_SOURCE_NOTICE_VERSION 1
 #define ORBIT_SOURCE_ARCHIVE 1U
 #define ORBIT_SOURCE_VIKINGFILE 2U
@@ -408,6 +408,7 @@ int art_get(const char *game_id, const char *kind, unsigned char **data, size_t 
             size_t mime_cap);
 /* Bounded, session-only diagnostics. Call event while holding orbit.mutex. */
 void diagnostics_event_locked(const char *phase, const Job *job, long http_status, int curl_code);
+void diagnostics_event_result_locked(const char *phase, const Job *job, int result);
 void diagnostics_begin(void);
 void diagnostics_stage(const char *phase, const char *status, int result);
 /* One line to the console's kernel log ("[ORBIT-SVC] ..."), for finding where

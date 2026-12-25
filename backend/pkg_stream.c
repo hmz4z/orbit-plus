@@ -578,7 +578,7 @@ static size_t slice_headers(char *data, size_t size, size_t count, void *opaque)
 }
 
 static bool send_stream_headers(SliceCtx *ctx) {
-    char hdr[512];
+    char hdr[640];
     int64_t content_len = ctx->req_end - ctx->req_start + 1;
     int n;
     if (ctx->partial) {
@@ -586,9 +586,12 @@ static bool send_stream_headers(SliceCtx *ctx) {
                      "HTTP/1.1 206 Partial Content\r\n"
                      "Content-Type: application/octet-stream\r\n"
                      "Accept-Ranges: bytes\r\n"
+                     "ETag: \"%s\"\r\n"
+                     "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                      "Content-Range: bytes %lld-%lld/%lld\r\n"
                      "Content-Length: %lld\r\n"
                      "Connection: %s\r\n\r\n",
+                     ctx->slot->token,
                      (long long)ctx->req_start, (long long)ctx->req_end, (long long)ctx->total,
                      (long long)content_len, ctx->keep_alive ? "keep-alive" : "close");
     } else {
@@ -596,8 +599,11 @@ static bool send_stream_headers(SliceCtx *ctx) {
                      "HTTP/1.1 200 OK\r\n"
                      "Content-Type: application/octet-stream\r\n"
                      "Accept-Ranges: bytes\r\n"
+                     "ETag: \"%s\"\r\n"
+                     "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                      "Content-Length: %lld\r\n"
                      "Connection: %s\r\n\r\n",
+                     ctx->slot->token,
                      (long long)content_len, ctx->keep_alive ? "keep-alive" : "close");
     }
     if (n <= 0 || (size_t)n >= sizeof hdr) return false;
@@ -1301,7 +1307,9 @@ static void *connection_worker(void *arg) {
         if (!slot || total <= 0) {
             if (slot) release_slot(slot);
             OPENSSL_cleanse(upstream_url, sizeof upstream_url);
-            send_simple_response(fd, 404, "Not Found", NULL);
+            /* BGFT may retry a paused task while Orbit is starting or probing the
+             * upstream link; answer 503 so it retries instead of aborting the task. */
+            send_simple_response(fd, 503, "Service Unavailable", "Retry-After: 2\r\n");
             break;
         }
 
@@ -1318,7 +1326,7 @@ static void *connection_worker(void *arg) {
 
         bool cont = false;
         if (is_head) {
-            char hdr[512];
+            char hdr[640];
             int64_t clen = end - start + 1;
             int n;
             if (partial) {
@@ -1326,9 +1334,12 @@ static void *connection_worker(void *arg) {
                              "HTTP/1.1 206 Partial Content\r\n"
                              "Content-Type: application/octet-stream\r\n"
                              "Accept-Ranges: bytes\r\n"
+                             "ETag: \"%s\"\r\n"
+                             "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                              "Content-Range: bytes %lld-%lld/%lld\r\n"
                              "Content-Length: %lld\r\n"
                              "Connection: %s\r\n\r\n",
+                             token,
                              (long long)start, (long long)end, (long long)total,
                              (long long)clen, keep_alive ? "keep-alive" : "close");
             } else {
@@ -1336,15 +1347,18 @@ static void *connection_worker(void *arg) {
                              "HTTP/1.1 200 OK\r\n"
                              "Content-Type: application/octet-stream\r\n"
                              "Accept-Ranges: bytes\r\n"
+                             "ETag: \"%s\"\r\n"
+                             "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                              "Content-Length: %lld\r\n"
                              "Connection: %s\r\n\r\n",
+                             token,
                              (long long)total, keep_alive ? "keep-alive" : "close");
             }
             cont = n > 0 && (size_t)n < sizeof hdr &&
                    send_all(fd, hdr, (size_t)n, &slot->cancelled) == 0 && keep_alive;
         } else if (cached_len > 0 && end < (int64_t)cached_len) {
             /* Fast path: BGFT's PKG header probe answered directly from cached prefix. */
-            char hdr[512];
+            char hdr[640];
             int64_t clen = end - start + 1;
             int n;
             if (partial) {
@@ -1352,9 +1366,12 @@ static void *connection_worker(void *arg) {
                              "HTTP/1.1 206 Partial Content\r\n"
                              "Content-Type: application/octet-stream\r\n"
                              "Accept-Ranges: bytes\r\n"
+                             "ETag: \"%s\"\r\n"
+                             "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                              "Content-Range: bytes %lld-%lld/%lld\r\n"
                              "Content-Length: %lld\r\n"
                              "Connection: %s\r\n\r\n",
+                             token,
                              (long long)start, (long long)end, (long long)total,
                              (long long)clen, keep_alive ? "keep-alive" : "close");
             } else {
@@ -1362,8 +1379,11 @@ static void *connection_worker(void *arg) {
                              "HTTP/1.1 200 OK\r\n"
                              "Content-Type: application/octet-stream\r\n"
                              "Accept-Ranges: bytes\r\n"
+                             "ETag: \"%s\"\r\n"
+                             "Last-Modified: Thu, 01 Jan 1970 00:00:01 GMT\r\n"
                              "Content-Length: %lld\r\n"
                              "Connection: %s\r\n\r\n",
+                             token,
                              (long long)clen, keep_alive ? "keep-alive" : "close");
             }
             if (n > 0 && (size_t)n < sizeof hdr &&
