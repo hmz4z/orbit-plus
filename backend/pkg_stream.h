@@ -43,8 +43,8 @@ int pkg_stream_probe(const char *url, const char *source, atomic_bool *cancel,
  * When `existing_token` is a valid 64-hex token, it is reused so a paused BGFT
  * task can resume against the same local URL. Returns a non-negative slot handle
  * on success, or -1 on error. */
-int pkg_stream_register(const char *url, const char *source, int64_t size,
-                        unsigned connections,
+int pkg_stream_register(const char *url, const char *fallback_url, const char *source,
+                        int64_t size, unsigned connections,
                         const unsigned char *header, size_t header_len,
                         const char *existing_token,
                         char out_token[65],

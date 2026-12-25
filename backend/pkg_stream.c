@@ -48,6 +48,7 @@ typedef struct {
     bool used;
     char token[65];
     char url[sizeof ((Release *)0)->url];
+    char fallback_url[sizeof ((Release *)0)->url];
     char source[16];
     int64_t size;
     unsigned max_connections;
@@ -107,6 +108,19 @@ static uint64_t monotonic_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint64_t stream_416_cooldown_ms(void) {
+#ifdef ORBIT_TEST
+    const char *env = getenv("ORBIT_TEST_416_COOLDOWN_MS");
+    if (env && *env) {
+        char *end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end != env && !*end && v >= 50ULL && v <= 15000ULL)
+            return (uint64_t)v;
+    }
+#endif
+    return 6000ULL;
 }
 
 static bool content_id_ok(const char *s) {
@@ -615,13 +629,29 @@ static bool send_stream_headers(SliceCtx *ctx) {
     return true;
 }
 
+static void slot_update_url(StreamSlot *slot, CURL *handle, char *active_url, size_t active_cap) {
+    char *eff = NULL;
+    if (curl_easy_getinfo(handle, CURLINFO_EFFECTIVE_URL, &eff) != CURLE_OK || !eff ||
+        !eff[0] || strlen(eff) >= sizeof slot->url || !link_stream_url_allowed(eff))
+        return;
+    if (active_url && strcmp(active_url, eff))
+        copy_text(active_url, active_cap, eff);
+    pthread_mutex_lock(&stream_lock);
+    if (slot->used && strcmp(slot->url, eff))
+        copy_text(slot->url, sizeof slot->url, eff);
+    pthread_mutex_unlock(&stream_lock);
+}
+
 static size_t slice_body(char *data, size_t size, size_t count, void *opaque) {
     SliceCtx *ctx = opaque;
     size_t n = size * count;
     if (atomic_load(&server_stopping) || atomic_load(&ctx->slot->cancelled) || ctx->client_failed)
         return 0;
     if (ctx->status >= 300 && ctx->status < 400) return n;
-    if (ctx->status == 429 || ctx->status >= 500) return 0;
+    if (ctx->status == 429 || ctx->status >= 500 ||
+        ctx->status == 401 || ctx->status == 403 || ctx->status == 410 ||
+        (ctx->status == 416 && ctx->slice_start < ctx->total))
+        return 0;
     if (ctx->status != 206 || !ctx->have_cr || ctx->cr_start != ctx->slice_start ||
         ctx->cr_total != ctx->total) {
         ctx->bad_response = true;
@@ -650,15 +680,20 @@ static size_t slice_body(char *data, size_t size, size_t count, void *opaque) {
 /* Single-connection path: streams [start..end] in 16 MiB slices over one reused
  * CURL handle. Used for small BGFT header/metadata ranges, single-connection hosts
  * like 1fichier, or as a graceful fallback under low memory. */
-static bool stream_range_single(StreamSlot *slot, const char *url, const char *source, int64_t total,
+static bool stream_range_single(StreamSlot *slot, const char *url, const char *fallback_url,
+                                const char *source, int64_t total,
                                 int client_fd, bool partial, bool keep_alive, int64_t start, int64_t end) {
     CURL *c = curl_easy_init();
     if (!c) {
         send_simple_response(client_fd, 502, "Bad Gateway", NULL);
         return false;
     }
+    char active_url[sizeof ((Release *)0)->url];
+    copy_text(active_url, sizeof active_url, url);
+    bool using_fallback = false;
+    bool refreshed_url = false;
     atomic_store(&slot->active_segments, 1);
-    configure_upstream_base(c, url, source);
+    configure_upstream_base(c, active_url, source);
     curl_easy_setopt(c, CURLOPT_PREREQFUNCTION, slice_prereq);
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, slice_headers);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, slice_body);
@@ -699,6 +734,7 @@ static bool stream_range_single(StreamSlot *slot, const char *url, const char *s
 
         char range_hdr[64];
         snprintf(range_hdr, sizeof range_hdr, "%lld-%lld", (long long)pos, (long long)slice_end);
+        curl_easy_setopt(c, CURLOPT_URL, active_url);
         curl_easy_setopt(c, CURLOPT_RANGE, range_hdr);
 
         CURLcode rc = curl_easy_perform(c);
@@ -709,27 +745,46 @@ static bool stream_range_single(StreamSlot *slot, const char *url, const char *s
             break;
         }
         if (rc == CURLE_OK && !ctx.bad_response && ctx.slice_received == (int64_t)chunk) {
+            if (using_fallback && !refreshed_url) {
+                slot_update_url(slot, c, active_url, sizeof active_url);
+                refreshed_url = true;
+            }
             retries = 0;
             continue;
         }
 
-        if (ctx.status) atomic_store(&slot->last_http_status, ctx.status);
-        atomic_store(&slot->last_curl_code, (int)rc);
+        if (!using_fallback && fallback_url && fallback_url[0] &&
+            (ctx.status == 401 || ctx.status == 403 || ctx.status == 410)) {
+            using_fallback = true;
+            copy_text(active_url, sizeof active_url, fallback_url);
+            continue;
+        }
 
         /* Auth/expiry/not-found failures won't recover on retry. */
+        bool spurious_416 = ctx.status == 416 && pos < total && slice_end < total &&
+                            (!ctx.have_cr || ctx.cr_total == total);
+        if (spurious_416 || ctx.status == 429) {
+            char host[128] = "";
+            link_host(active_url, host, sizeof host);
+            host_rate_limit_record(host, 1);
+        }
         bool fatal_http = ctx.status == 401 || ctx.status == 403 || ctx.status == 404 ||
-                          ctx.status == 410 || ctx.status == 416;
+                          ctx.status == 410 || (ctx.status == 416 && !spurious_416);
         if (fatal_http || ctx.bad_response || retries >= 3) {
+            if (ctx.status) atomic_store(&slot->last_http_status, ctx.status);
+            atomic_store(&slot->last_curl_code, (int)rc);
             ok = false;
             break;
         }
         retries++;
-        for (unsigned ms = 0; ms < retries * 250 && !atomic_load(&server_stopping) && !atomic_load(&slot->cancelled); ms += 50) {
+        uint64_t wait_ms = spurious_416 ? stream_416_cooldown_ms() : (uint64_t)retries * 250ULL;
+        for (uint64_t ms = 0; ms < wait_ms && !atomic_load(&server_stopping) && !atomic_load(&slot->cancelled); ms += 50) {
             struct timespec backoff = {.tv_sec = 0, .tv_nsec = 50000000L};
             nanosleep(&backoff, NULL);
         }
     }
 
+    OPENSSL_cleanse(active_url, sizeof active_url);
     curl_easy_cleanup(c);
     if (!ok && !ctx.response_started && !ctx.client_failed) {
         send_simple_response(client_fd, 502, "Bad Gateway", NULL);
@@ -759,6 +814,7 @@ typedef struct {
     int64_t cr_start, cr_total;
     bool have_cr;
     unsigned retries;
+    unsigned url_gen;
     uint64_t retry_after_ms;
 } RingChunk;
 
@@ -823,7 +879,10 @@ static size_t ring_body(char *data, size_t size, size_t count, void *opaque) {
         atomic_load(rc->abort_flag))
         return 0;
     if (rc->status >= 300 && rc->status < 400) return n;
-    if (rc->status == 429 || rc->status >= 500) return 0;
+    if (rc->status == 429 || rc->status >= 500 ||
+        rc->status == 401 || rc->status == 403 || rc->status == 410 ||
+        (rc->status == 416 && rc->req_start < rc->total))
+        return 0;
     if (rc->status != 206 || !rc->have_cr || rc->cr_start != rc->req_start ||
         rc->cr_total != rc->total) {
         rc->bad_response = true;
@@ -839,7 +898,7 @@ static size_t ring_body(char *data, size_t size, size_t count, void *opaque) {
     return n;
 }
 
-static bool launch_ring_chunk(CURLM *multi, RingChunk *rc) {
+static bool launch_ring_chunk(CURLM *multi, RingChunk *rc, const char *active_url, unsigned url_gen) {
     rc->req_start = rc->start + rc->received;
     int64_t req_end = rc->start + rc->expected - 1;
     rc->status = 0;
@@ -847,9 +906,11 @@ static bool launch_ring_chunk(CURLM *multi, RingChunk *rc) {
     rc->cr_start = rc->cr_total = 0;
     rc->bad_response = false;
     rc->failed = false;
+    rc->url_gen = url_gen;
 
     char range_hdr[64];
     snprintf(range_hdr, sizeof range_hdr, "%lld-%lld", (long long)rc->req_start, (long long)req_end);
+    curl_easy_setopt(rc->handle, CURLOPT_URL, active_url);
     curl_easy_setopt(rc->handle, CURLOPT_RANGE, range_hdr);
     if (curl_multi_add_handle(multi, rc->handle) != CURLM_OK)
         return false;
@@ -857,7 +918,8 @@ static bool launch_ring_chunk(CURLM *multi, RingChunk *rc) {
     return true;
 }
 
-static bool stream_range_parallel(StreamSlot *slot, const char *url, const char *source, int64_t total,
+static bool stream_range_parallel(StreamSlot *slot, const char *url, const char *fallback_url,
+                                  const char *source, int64_t total,
                                   int client_fd, bool partial, bool keep_alive, int64_t start, int64_t end,
                                   unsigned target_conns, uint64_t chunk_bytes) {
     unsigned n_slots = target_conns > PKG_STREAM_MAX_SEGMENTS ? PKG_STREAM_MAX_SEGMENTS : target_conns;
@@ -869,14 +931,19 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     }
     if (!arena || n_slots < 2) {
         free(arena);
-        return stream_range_single(slot, url, source, total, client_fd, partial, keep_alive, start, end);
+        return stream_range_single(slot, url, fallback_url, source, total, client_fd, partial, keep_alive, start, end);
     }
 
     CURLM *multi = curl_multi_init();
     if (!multi) {
         free(arena);
-        return stream_range_single(slot, url, source, total, client_fd, partial, keep_alive, start, end);
+        return stream_range_single(slot, url, fallback_url, source, total, client_fd, partial, keep_alive, start, end);
     }
+    char active_url[sizeof ((Release *)0)->url];
+    copy_text(active_url, sizeof active_url, url);
+    bool using_fallback = false;
+    bool refreshed_url = false;
+    unsigned url_gen = 0;
     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)n_slots);
     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)n_slots);
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, 0L);
@@ -897,7 +964,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
             init_ok = false;
             break;
         }
-        configure_upstream_base(ring[i].handle, url, source);
+        configure_upstream_base(ring[i].handle, active_url, source);
         curl_easy_setopt(ring[i].handle, CURLOPT_PREREQFUNCTION, ring_prereq);
         curl_easy_setopt(ring[i].handle, CURLOPT_PREREQDATA, &ring[i]);
         curl_easy_setopt(ring[i].handle, CURLOPT_HEADERFUNCTION, ring_headers);
@@ -909,11 +976,12 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         curl_easy_setopt(ring[i].handle, CURLOPT_XFERINFODATA, &ring[i]);
     }
     if (!init_ok) {
+        OPENSSL_cleanse(active_url, sizeof active_url);
         for (unsigned i = 0; i < n_slots; i++)
             if (ring[i].handle) curl_easy_cleanup(ring[i].handle);
         curl_multi_cleanup(multi);
         free(arena);
-        return stream_range_single(slot, url, source, total, client_fd, partial, keep_alive, start, end);
+        return stream_range_single(slot, url, fallback_url, source, total, client_fd, partial, keep_alive, start, end);
     }
 
     unsigned head = 0;
@@ -928,6 +996,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     bool ok = true;
     uint64_t last_send_ms = monotonic_ms();
     uint64_t last_stepdown_ms = 0;
+    uint64_t cooldown_until_ms = 0;
     int send_flags = 0;
 #ifdef MSG_NOSIGNAL
     send_flags |= MSG_NOSIGNAL;
@@ -943,7 +1012,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         uint64_t now_ms = monotonic_ms();
 
         /* 1. Fill ring up to active_limit with consecutive chunks. */
-        while (in_ring < active_limit && next_assign <= end) {
+        while (now_ms >= cooldown_until_ms && in_ring < active_limit && next_assign <= end) {
             unsigned idx = (head + in_ring) % n_slots;
             RingChunk *rc = &ring[idx];
             uint64_t left = (uint64_t)(end - next_assign + 1);
@@ -958,7 +1027,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
             rc->flushed = 0;
             rc->retries = 0;
             rc->retry_after_ms = 0;
-            if (!launch_ring_chunk(multi, rc)) {
+            if (!launch_ring_chunk(multi, rc, active_url, url_gen)) {
                 ok = false;
                 break;
             }
@@ -969,13 +1038,14 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         if (!ok) break;
 
         /* 2. Relaunch any failed chunks whose backoff elapsed. Always let `head` retry. */
-        bool any_backoff = false;
+        bool any_backoff = now_ms < cooldown_until_ms;
         for (unsigned k = 0; k < in_ring; k++) {
             unsigned idx = (head + k) % n_slots;
             RingChunk *rc = &ring[idx];
             if (!rc->failed) continue;
-            if (now_ms >= rc->retry_after_ms && (k == 0 || in_flight < active_limit)) {
-                if (!launch_ring_chunk(multi, rc)) {
+            if (now_ms >= cooldown_until_ms && now_ms >= rc->retry_after_ms &&
+                (k == 0 || in_flight < active_limit)) {
+                if (!launch_ring_chunk(multi, rc, active_url, url_gen)) {
                     ok = false;
                     break;
                 }
@@ -1012,23 +1082,66 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
 
                 CURLcode res = msg->data.result;
                 if (res == CURLE_OK && !rc->bad_response && rc->received == rc->expected) {
+                    if (using_fallback && !refreshed_url) {
+                        slot_update_url(slot, rc->handle, active_url, sizeof active_url);
+                        refreshed_url = true;
+                    }
                     rc->done = true;
                     rc->retries = 0;
                     continue;
                 }
 
-                if (rc->status) atomic_store(&slot->last_http_status, rc->status);
-                atomic_store(&slot->last_curl_code, (int)res);
+                if ((rc->status == 401 || rc->status == 403 || rc->status == 410)) {
+                    if (rc->url_gen < url_gen) {
+                        /* Stale response from an expired target before switching URLs. */
+                        rc->bad_response = false;
+                        rc->failed = true;
+                        rc->retry_after_ms = monotonic_ms();
+                        any_backoff = true;
+                        continue;
+                    }
+                    if (!using_fallback && fallback_url && fallback_url[0]) {
+                        using_fallback = true;
+                        url_gen++;
+                        copy_text(active_url, sizeof active_url, fallback_url);
+                        rc->bad_response = false;
+                        rc->failed = true;
+                        rc->retry_after_ms = monotonic_ms();
+                        any_backoff = true;
+                        continue;
+                    }
+                }
 
                 bool rate_limited = rc->status == 429 || rc->status == 503;
+                bool spurious_416 = rc->status == 416 && rc->req_start < rc->total &&
+                                    (rc->start + rc->expected - 1) < rc->total &&
+                                    (!rc->have_cr || rc->cr_total == rc->total);
                 bool conn_pressure = (res == CURLE_RECV_ERROR || res == CURLE_GOT_NOTHING ||
                                       res == CURLE_COULDNT_CONNECT) &&
                                      rc->retries >= 1;
-                if ((rate_limited || conn_pressure) && active_limit > 1) {
-                    uint64_t step_now = monotonic_ms();
+                uint64_t step_now = monotonic_ms();
+                if (spurious_416) {
+                    if (step_now >= cooldown_until_ms) {
+                        cooldown_until_ms = step_now + stream_416_cooldown_ms();
+                        if (active_limit > 1) {
+                            active_limit = step_down_conns(active_limit);
+                            char host[128] = "";
+                            link_host(active_url, host, sizeof host);
+                            host_rate_limit_record(host, active_limit);
+                            atomic_store(&slot->active_segments, active_limit);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
+                            curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
+                        }
+                    }
+                } else if ((rate_limited || conn_pressure) && active_limit > 1) {
                     if (!last_stepdown_ms || step_now - last_stepdown_ms >= 500ULL) {
                         last_stepdown_ms = step_now;
-                        active_limit = active_limit > 1 ? active_limit / 2 : 1;
+                        active_limit = step_down_conns(active_limit);
+                        if (rate_limited) {
+                            char host[128] = "";
+                            link_host(active_url, host, sizeof host);
+                            host_rate_limit_record(host, active_limit);
+                        }
                         atomic_store(&slot->active_segments, active_limit);
                         curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                         curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
@@ -1036,17 +1149,23 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 }
 
                 bool fatal_http = rc->status == 401 || rc->status == 403 || rc->status == 404 ||
-                                  rc->status == 410 || rc->status == 416;
-                unsigned max_retries = rate_limited ? 6U : 3U;
+                                  rc->status == 410 || (rc->status == 416 && !spurious_416);
+                unsigned max_retries = rate_limited ? 6U : (spurious_416 ? 5U : 3U);
                 if (fatal_http || rc->bad_response || rc->retries >= max_retries) {
+                    if (rc->status) atomic_store(&slot->last_http_status, rc->status);
+                    atomic_store(&slot->last_curl_code, (int)res);
                     ok = false;
                     break;
                 }
                 rc->retries++;
                 rc->failed = true;
-                uint64_t delay = (uint64_t)rc->retries * 300ULL;
-                if (delay > 2000ULL) delay = 2000ULL;
-                rc->retry_after_ms = monotonic_ms() + delay;
+                if (spurious_416) {
+                    rc->retry_after_ms = cooldown_until_ms;
+                } else {
+                    uint64_t delay = (uint64_t)rc->retries * 300ULL;
+                    if (delay > 2000ULL) delay = 2000ULL;
+                    rc->retry_after_ms = monotonic_ms() + delay;
+                }
                 any_backoff = true;
             }
         }
@@ -1134,6 +1253,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         }
     }
 
+    OPENSSL_cleanse(active_url, sizeof active_url);
     atomic_store(&abort_flag, true);
     if (nonblock_on && saved_flags >= 0)
         (void)fcntl(client_fd, F_SETFL, saved_flags);
@@ -1151,7 +1271,7 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
     return ok && response_started && keep_alive;
 }
 
-static uint64_t stream_chunk_size(void) {
+static uint64_t stream_chunk_size(const char *url) {
 #ifdef ORBIT_TEST
     const char *env = getenv("ORBIT_TEST_STREAM_CHUNK_BYTES");
     if (env && *env) {
@@ -1161,16 +1281,21 @@ static uint64_t stream_chunk_size(void) {
             return (uint64_t)v;
     }
 #endif
+    char host[128] = "";
+    link_host(url, host, sizeof host);
+    if (host_rate_limit_limited(host))
+        return 4ULL * 1024ULL * 1024ULL;
     return PKG_STREAM_CHUNK_BYTES;
 }
 
 /* Streams [start..end] from upstream to client_fd. Uses the parallel sliding-window
  * ring buffer for large ranges when enabled, and the single-handle path for small
  * metadata probes or single-connection hosts. */
-static bool stream_range(StreamSlot *slot, const char *url, const char *source, int64_t total,
+static bool stream_range(StreamSlot *slot, const char *url, const char *fallback_url,
+                         const char *source, int64_t total,
                          unsigned max_conns, int client_fd, bool partial, bool keep_alive,
                          int64_t start, int64_t end) {
-    uint64_t chunk_bytes = stream_chunk_size();
+    uint64_t chunk_bytes = stream_chunk_size(url);
     uint64_t req_len = (uint64_t)(end - start + 1);
     unsigned active_c = atomic_load(&slot->active_conns);
     unsigned segs = max_conns;
@@ -1181,13 +1306,14 @@ static bool stream_range(StreamSlot *slot, const char *url, const char *source, 
     if ((source && !strcmp(source, "1fichier")) || onefichier_url(url))
         segs = 1;
     if (segs >= 2 && req_len >= chunk_bytes * 2ULL) {
-        return stream_range_parallel(slot, url, source, total, client_fd, partial, keep_alive,
+        return stream_range_parallel(slot, url, fallback_url, source, total, client_fd, partial, keep_alive,
                                      start, end, segs, chunk_bytes);
     }
-    return stream_range_single(slot, url, source, total, client_fd, partial, keep_alive, start, end);
+    return stream_range_single(slot, url, fallback_url, source, total, client_fd, partial, keep_alive, start, end);
 }
 
 static StreamSlot *acquire_slot(const char *token, char *url_out, size_t url_cap,
+                                char *fallback_out, size_t fallback_cap,
                                 char *src_out, size_t src_cap, int64_t *size_out,
                                 unsigned *max_conns_out,
                                 unsigned char *hdr_out, size_t *hdr_len_out) {
@@ -1200,6 +1326,7 @@ static StreamSlot *acquire_slot(const char *token, char *url_out, size_t url_cap
             found = &slots[i];
             atomic_fetch_add(&found->active_conns, 1);
             copy_text(url_out, url_cap, found->url);
+            copy_text(fallback_out, fallback_cap, found->fallback_url);
             copy_text(src_out, src_cap, found->source);
             *size_out = found->size;
             *max_conns_out = found->max_connections ? found->max_connections : 1;
@@ -1296,17 +1423,20 @@ static void *connection_worker(void *arg) {
         }
 
         char upstream_url[sizeof ((Release *)0)->url] = "";
+        char fallback_url[sizeof ((Release *)0)->url] = "";
         char upstream_source[16] = "";
         int64_t total = 0;
         unsigned max_conns = 1;
         unsigned char cached_hdr[PKG_STREAM_HEADER_BYTES];
         size_t cached_len = 0;
         StreamSlot *slot = acquire_slot(token, upstream_url, sizeof upstream_url,
+                                        fallback_url, sizeof fallback_url,
                                         upstream_source, sizeof upstream_source,
                                         &total, &max_conns, cached_hdr, &cached_len);
         if (!slot || total <= 0) {
             if (slot) release_slot(slot);
             OPENSSL_cleanse(upstream_url, sizeof upstream_url);
+            OPENSSL_cleanse(fallback_url, sizeof fallback_url);
             /* BGFT may retry a paused task while Orbit is starting or probing the
              * upstream link; answer 503 so it retries instead of aborting the task. */
             send_simple_response(fd, 503, "Service Unavailable", "Retry-After: 2\r\n");
@@ -1320,6 +1450,7 @@ static void *connection_worker(void *arg) {
             snprintf(extra, sizeof extra, "Content-Range: bytes */%lld\r\n", (long long)total);
             send_simple_response(fd, 416, "Range Not Satisfiable", extra);
             OPENSSL_cleanse(upstream_url, sizeof upstream_url);
+            OPENSSL_cleanse(fallback_url, sizeof fallback_url);
             release_slot(slot);
             break;
         }
@@ -1393,11 +1524,12 @@ static void *connection_worker(void *arg) {
                 cont = keep_alive;
             }
         } else {
-            cont = stream_range(slot, upstream_url, upstream_source, total, max_conns,
+            cont = stream_range(slot, upstream_url, fallback_url, upstream_source, total, max_conns,
                                 fd, partial, keep_alive, start, end);
         }
 
         OPENSSL_cleanse(upstream_url, sizeof upstream_url);
+        OPENSSL_cleanse(fallback_url, sizeof fallback_url);
         release_slot(slot);
         if (!cont) break;
     }
@@ -1635,6 +1767,7 @@ void pkg_stream_stop(void) {
     listen_port = 0;
     for (int i = 0; i < PKG_STREAM_SLOTS; i++) {
         OPENSSL_cleanse(slots[i].url, sizeof slots[i].url);
+        OPENSSL_cleanse(slots[i].fallback_url, sizeof slots[i].fallback_url);
         OPENSSL_cleanse(slots[i].token, sizeof slots[i].token);
         slots[i].used = false;
     }
@@ -1649,8 +1782,8 @@ int pkg_stream_port(void) {
     return p;
 }
 
-int pkg_stream_register(const char *url, const char *source, int64_t size,
-                        unsigned connections,
+int pkg_stream_register(const char *url, const char *fallback_url, const char *source,
+                        int64_t size, unsigned connections,
                         const unsigned char *header, size_t header_len,
                         const char *existing_token,
                         char out_token[65],
@@ -1677,6 +1810,9 @@ int pkg_stream_register(const char *url, const char *source, int64_t size,
     unsigned max_c = connections ? connections : 1;
     if (max_c > PKG_STREAM_MAX_SEGMENTS) max_c = PKG_STREAM_MAX_SEGMENTS;
     if ((source && !strcmp(source, "1fichier")) || onefichier_url(url)) max_c = 1;
+    char host[128] = "";
+    link_host(url, host, sizeof host);
+    max_c = host_rate_limit_cap(host, max_c);
 
     StreamSlot *s = &slots[chosen];
     s->used = true;
@@ -1688,6 +1824,10 @@ int pkg_stream_register(const char *url, const char *source, int64_t size,
     }
     if (out_token) copy_text(out_token, 65, s->token);
     copy_text(s->url, sizeof s->url, url);
+    if (fallback_url && fallback_url[0] && strcmp(fallback_url, url))
+        copy_text(s->fallback_url, sizeof s->fallback_url, fallback_url);
+    else
+        s->fallback_url[0] = 0;
     copy_text(s->source, sizeof s->source, source ? source : "link");
     s->size = size;
     s->max_connections = max_c;
@@ -1731,6 +1871,7 @@ void pkg_stream_unregister(int slot) {
             break;
     }
     OPENSSL_cleanse(s->url, sizeof s->url);
+    OPENSSL_cleanse(s->fallback_url, sizeof s->fallback_url);
     OPENSSL_cleanse(s->token, sizeof s->token);
     s->header_len = 0;
     s->used = false;

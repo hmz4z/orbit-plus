@@ -25,7 +25,7 @@ int futimens(int fd, const struct timespec times[2]);
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
 #define ORBIT_DEFAULT_CONNECTIONS 8
-#define ORBIT_VERSION "0.2.19"
+#define ORBIT_VERSION "0.2.21"
 #define ORBIT_SOURCE_NOTICE_VERSION 1
 #define ORBIT_SOURCE_ARCHIVE 1U
 #define ORBIT_SOURCE_VIKINGFILE 2U
@@ -85,6 +85,7 @@ typedef struct {
     char stream_content_id[49]; /* Content ID from PKG header for resumed stream completion. */
     bool force_single;          /* Persisted: download sequentially in 1 connection from byte 0. */
     bool range_fallback_used;   /* Runtime only: prevents repeated 416 fallback loops within a run. */
+    char resolved_url[sizeof ((Release *)0)->url]; /* In-memory redirect target; never persisted. */
     int64_t debrid_id, debrid_file;
     bool debrid_submitted;
     time_t debrid_submitted_at; /* when the last create request was sent; 0 if unknown */

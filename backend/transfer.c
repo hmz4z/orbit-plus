@@ -473,6 +473,18 @@ static bool akirabox_url(const char *url) {
     curl_url_cleanup(parsed);
     return match;
 }
+static double transfer_416_cooldown_secs(void) {
+#ifdef ORBIT_TEST
+    const char *env = getenv("ORBIT_TEST_416_COOLDOWN_MS");
+    if (env && *env) {
+        char *end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end != env && !*end && v >= 50ULL && v <= 15000ULL)
+            return (double)v / 1000.0;
+    }
+#endif
+    return 6.0;
+}
 static CURL *request(Transfer *t) {
     CURL *c = curl_easy_init();
     if (!c)
@@ -562,45 +574,76 @@ static bool no_answer(CURLcode rc) {
  * A valid full-file 200 means use the existing single-connection path.
  * 1 = ranges, 0 = no ranges, -1 = failed, -2 = the server never answered. */
 static int range_support(Transfer *owner, struct curl_slist *conditions, CURLcode *result) {
-    Transfer probe = {
-        .job = owner->job, .release = owner->release, .fd = -1, .limit = 1, .range_probe = true,
-        .capture_probe = owner->capture_probe, .cancel_signal = owner->cancel_signal};
-    CURL *c = request(&probe);
-    if (!c) {
-        copy_text(owner->error, sizeof owner->error, "Could not initialize range check.");
-        return -1;
-    }
-    set_range(c, 0, 1, conditions);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
-    *result = curl_easy_perform(c);
-    curl_easy_cleanup(c);
-    if (probe.unsupported_range) {
-        if (owner->probe && guarded(owner)) {
-            owner->status = probe.status;
-            owner->length = probe.length;
-            copy_text(owner->etag, sizeof owner->etag, probe.etag);
-            copy_text(owner->modified, sizeof owner->modified, probe.modified);
+    bool try_direct = owner->direct && owner->direct[0];
+    for (int attempt = 0; attempt < 2; attempt++) {
+        Transfer probe = {
+            .job = owner->job, .release = owner->release, .fd = -1, .limit = 1, .range_probe = true,
+            .capture_probe = owner->capture_probe, .cancel_signal = owner->cancel_signal,
+            .direct = (attempt == 0 && try_direct) ? owner->direct : NULL};
+        CURL *c = request(&probe);
+        if (!c) {
+            copy_text(owner->error, sizeof owner->error, "Could not initialize range check.");
+            return -1;
         }
-        *result = CURLE_OK;
-        return 0;
-    }
-    if (*result == CURLE_OK && probe.accepted && probe.written == 1) {
-        if (owner->probe && guarded(owner)) {
-            owner->status = probe.status;
-            owner->length = probe.total;
-            copy_text(owner->etag, sizeof owner->etag, probe.etag);
-            copy_text(owner->modified, sizeof owner->modified, probe.modified);
+        set_range(c, 0, 1, conditions);
+        curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+        *result = curl_easy_perform(c);
+        if (probe.unsupported_range) {
+            if (owner->probe && guarded(owner)) {
+                owner->status = probe.status;
+                owner->length = probe.length;
+                copy_text(owner->etag, sizeof owner->etag, probe.etag);
+                copy_text(owner->modified, sizeof owner->modified, probe.modified);
+            }
+            curl_easy_cleanup(c);
+            *result = CURLE_OK;
+            return 0;
         }
-        return 1;
+        if (*result == CURLE_OK && probe.accepted && probe.written == 1) {
+            if (!probe.via_direct && owner->job) {
+                char *eff = NULL;
+                if (curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff) == CURLE_OK && eff &&
+                    strcmp(eff, owner->release->url) && strlen(eff) < 8192 &&
+                    (!guarded(owner) || address_allowed(owner, eff))) {
+                    if (!owner->direct) owner->direct = malloc(8192);
+                    if (owner->direct) copy_text(owner->direct, 8192, eff);
+                    if (strlen(eff) < sizeof owner->job->resolved_url) {
+                        pthread_mutex_lock(&orbit.mutex);
+                        copy_text(owner->job->resolved_url, sizeof owner->job->resolved_url, eff);
+                        pthread_mutex_unlock(&orbit.mutex);
+                    }
+                }
+            }
+            if (owner->probe && guarded(owner)) {
+                owner->status = probe.status;
+                owner->length = probe.total;
+                copy_text(owner->etag, sizeof owner->etag, probe.etag);
+                copy_text(owner->modified, sizeof owner->modified, probe.modified);
+            }
+            curl_easy_cleanup(c);
+            return 1;
+        }
+        curl_easy_cleanup(c);
+        if (attempt == 0 && try_direct && !controlled(owner) &&
+            (probe.status == 401 || probe.status == 403 || probe.status == 410)) {
+            owner->direct[0] = 0;
+            if (owner->job) {
+                pthread_mutex_lock(&orbit.mutex);
+                OPENSSL_cleanse(owner->job->resolved_url, sizeof owner->job->resolved_url);
+                pthread_mutex_unlock(&orbit.mutex);
+            }
+            continue;
+        }
+        owner->status = probe.status;
+        owner->retry_at = probe.retry_at;
+        if (probe.error[0])
+            copy_text(owner->error, sizeof owner->error, probe.error);
+        else
+            snprintf(owner->error, sizeof owner->error, "Range check failed (HTTP %ld, %s).",
+                     probe.status, curl_easy_strerror(*result));
+        return !probe.error[0] && !probe.status && no_answer(*result) ? -2 : -1;
     }
-    owner->status = probe.status;
-    owner->retry_at = probe.retry_at;
-    if (probe.error[0])
-        copy_text(owner->error, sizeof owner->error, probe.error);
-    else
-        snprintf(owner->error, sizeof owner->error, "Range check failed (HTTP %ld, %s).",
-                 probe.status, curl_easy_strerror(*result));
-    return !probe.error[0] && !probe.status && no_answer(*result) ? -2 : -1;
+    return -1;
 }
 static int probe_file_headers(Release *release, atomic_bool *cancel, bool capture_probe, LinkProbe *out, char *error, size_t cap) {
     memset(out, 0, sizeof *out);
@@ -718,17 +761,19 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
     CURL *handles[ORBIT_MAX_RANGES] = {0};
     bool added[ORBIT_MAX_RANGES] = {false};
     bool done[ORBIT_MAX_RANGES] = {false};
-    time_t again[ORBIT_MAX_RANGES] = {0};
+    double again[ORBIT_MAX_RANGES] = {0};
     unsigned attempts[ORBIT_MAX_RANGES] = {0};
+    unsigned rate_416_retries[ORBIT_MAX_RANGES] = {0};
     Transfer parts[ORBIT_MAX_RANGES] = {0};
     CURLcode result = CURLE_OK;
     if (!multi) {
         copy_text(owner->error, sizeof owner->error, "Could not initialize parallel transfer.");
         return CURLE_FAILED_INIT;
     }
-    const unsigned connections = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
-    curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)connections);
-    curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)connections);
+    unsigned active_conns = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
+    double cooldown_until = 0.0;
+    curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+    curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, 0L);
     for (unsigned i = 0; i < count; i++) {
         int64_t base = range_boundary(transfer_span(owner), count, i);
@@ -760,18 +805,22 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
             break;
         }
 
-        /* Launch pending or due-for-retry segments up to `connections`. */
+        /* Launch pending or due-for-retry segments up to `active_conns`. */
         bool waiting = false;
-        time_t now_t = time(NULL);
+        double now_s = seconds();
+        bool in_cooldown = now_s < cooldown_until;
+        if (in_cooldown) waiting = true;
         for (unsigned i = 0; i < count; i++) {
             if (done[i] || added[i] || !handles[i]) continue;
-            if (again[i]) {
+            if (in_cooldown) continue;
+            if (again[i] > 0.0) {
                 waiting = true;
-                if (now_t < again[i] || in_flight >= connections) continue;
+                if (now_s < again[i] || in_flight >= active_conns) continue;
                 Transfer *part = &parts[i];
                 part->offset += part->written;
                 part->written = 0;
                 part->accepted = false;
+                part->status = 0;
                 part->error[0] = 0;
                 set_range(handles[i], part->offset, part->limit, conditions);
                 if (curl_multi_add_handle(multi, handles[i]) != CURLM_OK) {
@@ -779,9 +828,9 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                     goto cleanup;
                 }
                 added[i] = true;
-                again[i] = 0;
+                again[i] = 0.0;
                 in_flight++;
-            } else if (in_flight < connections) {
+            } else if (in_flight < active_conns) {
                 if (curl_multi_add_handle(multi, handles[i]) != CURLM_OK) {
                     result = CURLE_FAILED_INIT;
                     goto cleanup;
@@ -815,9 +864,12 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                         part->offset + part->written != part->limit) {
                         if (part->via_direct && !controlled(owner)) {
                             owner->direct[0] = 0;
+                            pthread_mutex_lock(&orbit.mutex);
+                            OPENSSL_cleanse(owner->job->resolved_url, sizeof owner->job->resolved_url);
+                            pthread_mutex_unlock(&orbit.mutex);
                             part->via_direct = false;
                             curl_easy_setopt(handles[i], CURLOPT_URL, part->release->url);
-                            again[i] = time(NULL);
+                            again[i] = seconds();
                             waiting = true;
                             continue;
                         }
@@ -832,18 +884,49 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                         if (retry) {
                             attempts[i]++;
                             if (owner->job->attempts < attempts[i]) owner->job->attempts = attempts[i];
-                            again[i] = time(NULL) + orbit.download_policy.delay;
+                            again[i] = seconds() + (double)orbit.download_policy.delay;
                             state_save_locked();
                         }
                         pthread_mutex_unlock(&orbit.mutex);
                         if (retry) { waiting = true; continue; }
+                        bool spurious_416 = part->status == 416 && !controlled(owner) &&
+                                            part->offset < part->release->size &&
+                                            part->limit <= part->release->size;
+                        if (spurious_416) {
+                            if (part->written > 0) rate_416_retries[i] = 0;
+                            if (rate_416_retries[i] < 5U) {
+                                double now_s = seconds();
+                                if (now_s >= cooldown_until) {
+                                    cooldown_until = now_s + transfer_416_cooldown_secs();
+                                    if (active_conns > 1) {
+                                        active_conns = step_down_conns(active_conns);
+                                        char host[128] = "";
+                                        link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                                        host_rate_limit_record(host, active_conns);
+                                        curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+                                        curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
+                                        pthread_mutex_lock(&orbit.mutex);
+                                        owner->job->transfer_connections = active_conns;
+                                        pthread_cond_broadcast(&orbit.changed);
+                                        pthread_mutex_unlock(&orbit.mutex);
+                                    }
+                                }
+                                rate_416_retries[i]++;
+                                again[i] = cooldown_until;
+                                waiting = true;
+                                continue;
+                            }
+                        }
                         if (part->retry_at > owner->retry_at)
                             owner->retry_at = part->retry_at;
                         if (result != CURLE_OK && part->status != 429 && part->status != 503)
                             continue;
-                        result = message->data.result == CURLE_OK
-                                     ? (part->accepted ? CURLE_PARTIAL_FILE : CURLE_RANGE_ERROR)
-                                     : message->data.result;
+                        if (part->status == 416)
+                            result = CURLE_RANGE_ERROR;
+                        else
+                            result = message->data.result == CURLE_OK
+                                         ? (part->accepted ? CURLE_PARTIAL_FILE : CURLE_RANGE_ERROR)
+                                         : message->data.result;
                         owner->status = part->status;
                         if (!owner->error[0]) {
                             if (part->error[0])
@@ -936,6 +1019,8 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
      * head chunk finishes, it flushes in-order to the writer and its handle starts
      * the next chunk immediately without waiting for the rest of the batch. */
     const unsigned connections = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
+    unsigned active_conns = connections;
+    double cooldown_until = 0.0;
     const unsigned most = owner->connections > connections ? owner->connections : connections;
     const unsigned share = most > owner->job->range_count ? most : owner->job->range_count;
     const size_t chunk = TRANSFER_BUFFER_BYTES / share;
@@ -943,8 +1028,8 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
     CURLM *multi = curl_multi_init();
     CURLcode result = CURLE_OK;
     if (!memory || !multi) { result = CURLE_OUT_OF_MEMORY; goto done; }
-    curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)connections);
-    curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)connections);
+    curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+    curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, 0L);
 
     for (unsigned segment = 0; segment < owner->job->range_count; segment++) {
@@ -956,8 +1041,9 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
         CURL *handles[ORBIT_MAX_RANGES] = {0};
         bool added[ORBIT_MAX_RANGES] = {false};
         bool slot_done[ORBIT_MAX_RANGES] = {false};
-        time_t again[ORBIT_MAX_RANGES] = {0};
+        double again[ORBIT_MAX_RANGES] = {0};
         unsigned attempts[ORBIT_MAX_RANGES] = {0};
+        unsigned rate_416_retries[ORBIT_MAX_RANGES] = {0};
         Transfer parts[ORBIT_MAX_RANGES] = {0};
         unsigned head = 0, in_ring = 0;
 
@@ -966,16 +1052,19 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                 result = CURLE_ABORTED_BY_CALLBACK;
                 break;
             }
-            /* Fill available ring slots up to `connections`. */
-            while (in_ring < connections && next < limit) {
+            double now_s = seconds();
+            bool in_cooldown = now_s < cooldown_until;
+            /* Fill available ring slots up to `active_conns`. */
+            while (!in_cooldown && in_ring < active_conns && next < limit) {
                 unsigned idx = (head + in_ring) % connections;
                 int64_t end = limit - next < (int64_t)chunk ? limit : next + (int64_t)chunk;
                 parts[idx] = (Transfer){.job = owner->job, .release = owner->release,
                     .fd = owner->fd, .owner = owner, .segment = (int)segment,
                     .offset = next, .limit = end, .window_buffer = memory + idx * chunk};
                 slot_done[idx] = false;
-                again[idx] = 0;
+                again[idx] = 0.0;
                 attempts[idx] = owner->job->attempts;
+                rate_416_retries[idx] = 0;
                 if (!handles[idx]) {
                     handles[idx] = request(&parts[idx]);
                     if (!handles[idx]) { result = CURLE_FAILED_INIT; break; }
@@ -997,16 +1086,16 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
             if (result != CURLE_OK) break;
 
             /* Relaunch any retries whose backoff elapsed. */
-            bool waiting = false;
-            time_t now_t = time(NULL);
+            bool waiting = in_cooldown;
             for (unsigned k = 0; k < in_ring; k++) {
                 unsigned idx = (head + k) % connections;
-                if (!again[idx]) continue;
+                if (again[idx] <= 0.0) continue;
                 waiting = true;
-                if (now_t < again[idx]) continue;
+                if (in_cooldown || now_s < again[idx]) continue;
                 Transfer *part = &parts[idx];
                 part->written = 0;
                 part->accepted = false;
+                part->status = 0;
                 part->error[0] = 0;
                 set_range(handles[idx], part->offset, part->limit, conditions);
                 if (curl_multi_add_handle(multi, handles[idx]) != CURLM_OK) {
@@ -1014,7 +1103,7 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                     break;
                 }
                 added[idx] = true;
-                again[idx] = 0;
+                again[idx] = 0.0;
             }
             if (result != CURLE_OK) break;
 
@@ -1037,9 +1126,12 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                         part->offset + part->written != part->limit) {
                         if (part->via_direct && !controlled(owner)) {
                             owner->direct[0] = 0;
+                            pthread_mutex_lock(&orbit.mutex);
+                            OPENSSL_cleanse(owner->job->resolved_url, sizeof owner->job->resolved_url);
+                            pthread_mutex_unlock(&orbit.mutex);
                             part->via_direct = false;
                             curl_easy_setopt(handles[i], CURLOPT_URL, part->release->url);
-                            again[i] = time(NULL);
+                            again[i] = seconds();
                             waiting = true;
                             continue;
                         }
@@ -1054,18 +1146,49 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                         if (retry) {
                             attempts[i]++;
                             if (owner->job->attempts < attempts[i]) owner->job->attempts = attempts[i];
-                            again[i] = time(NULL) + orbit.download_policy.delay;
+                            again[i] = seconds() + (double)orbit.download_policy.delay;
                             state_save_locked();
                         }
                         pthread_mutex_unlock(&orbit.mutex);
                         if (retry) { waiting = true; continue; }
+                        bool spurious_416 = part->status == 416 && !controlled(owner) &&
+                                            part->offset < part->release->size &&
+                                            part->limit <= part->release->size;
+                        if (spurious_416) {
+                            if (part->written > 0) rate_416_retries[i] = 0;
+                            if (rate_416_retries[i] < 5U) {
+                                double cd_now = seconds();
+                                if (cd_now >= cooldown_until) {
+                                    cooldown_until = cd_now + transfer_416_cooldown_secs();
+                                    if (active_conns > 1) {
+                                        active_conns = step_down_conns(active_conns);
+                                        char host[128] = "";
+                                        link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
+                                        host_rate_limit_record(host, active_conns);
+                                        curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_conns);
+                                        curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_conns);
+                                        pthread_mutex_lock(&orbit.mutex);
+                                        owner->job->transfer_connections = active_conns;
+                                        pthread_cond_broadcast(&orbit.changed);
+                                        pthread_mutex_unlock(&orbit.mutex);
+                                    }
+                                }
+                                rate_416_retries[i]++;
+                                again[i] = cooldown_until;
+                                waiting = true;
+                                continue;
+                            }
+                        }
                         if (part->retry_at > owner->retry_at)
                             owner->retry_at = part->retry_at;
                         if (result != CURLE_OK && part->status != 429 && part->status != 503)
                             continue;
-                        result = message->data.result == CURLE_OK
-                                     ? (part->accepted ? CURLE_PARTIAL_FILE : CURLE_RANGE_ERROR)
-                                     : message->data.result;
+                        if (part->status == 416)
+                            result = CURLE_RANGE_ERROR;
+                        else
+                            result = message->data.result == CURLE_OK
+                                         ? (part->accepted ? CURLE_PARTIAL_FILE : CURLE_RANGE_ERROR)
+                                         : message->data.result;
                         owner->status = part->status;
                         if (!owner->error[0]) {
                             if (part->error[0])
@@ -1551,6 +1674,7 @@ static void run_stream_job(Job *j) {
     bool probe_no_range = false;
     bool keep_saved_on_mismatch = false;
 
+    char saved_resolved[sizeof ((Release *)0)->url] = "";
     pthread_mutex_lock(&orbit.mutex);
     release_download_title(&j->release, display_title, sizeof display_title);
     if (!display_title[0]) copy_text(display_title, sizeof display_title, j->filename);
@@ -1558,6 +1682,7 @@ static void run_stream_job(Job *j) {
     copy_text(saved_task, sizeof saved_task, j->stream_task);
     copy_text(saved_token, sizeof saved_token, j->stream_token);
     copy_text(saved_cid, sizeof saved_cid, j->stream_content_id);
+    copy_text(saved_resolved, sizeof saved_resolved, j->resolved_url);
     saved_received = j->received > 0 ? j->received : 0;
     resuming = saved_task[0] && saved_token[0];
     if (!resuming) j->received = 0;
@@ -1575,10 +1700,29 @@ static void run_stream_job(Job *j) {
         goto finish;
     }
 
-    if (pkg_stream_probe(resolved.url, resolved.source, &j->cancel, &meta, err, sizeof err) != 0) {
-        upstream_http = meta.http_status;
-        probe_no_range = (meta.http_status == 416 || meta.http_status == 200);
-        goto finish;
+    const char *probe_url = (saved_resolved[0] && link_stream_url_allowed(saved_resolved))
+                                ? saved_resolved
+                                : resolved.url;
+    if (pkg_stream_probe(probe_url, resolved.source, &j->cancel, &meta, err, sizeof err) != 0) {
+        if (probe_url == saved_resolved &&
+            !atomic_load(&j->cancel) && !atomic_load(&j->pause) && !atomic_load(&orbit.stop)) {
+            pthread_mutex_lock(&orbit.mutex);
+            OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
+            pthread_mutex_unlock(&orbit.mutex);
+            OPENSSL_cleanse(saved_resolved, sizeof saved_resolved);
+            memset(&meta, 0, sizeof meta);
+            err[0] = 0;
+            probe_url = resolved.url;
+            if (pkg_stream_probe(probe_url, resolved.source, &j->cancel, &meta, err, sizeof err) != 0) {
+                upstream_http = meta.http_status;
+                probe_no_range = (meta.http_status == 416 || meta.http_status == 200);
+                goto finish;
+            }
+        } else {
+            upstream_http = meta.http_status;
+            probe_no_range = (meta.http_status == 416 || meta.http_status == 200);
+            goto finish;
+        }
     }
 
     if (atomic_load(&j->cancel) || atomic_load(&j->pause) || atomic_load(&orbit.stop))
@@ -1595,12 +1739,19 @@ static void run_stream_job(Job *j) {
         goto finish;
     }
 
+    const char *active_url = (meta.final_url[0] && link_stream_url_allowed(meta.final_url))
+                                 ? meta.final_url
+                                 : probe_url;
+    const char *fallback_url = strcmp(active_url, resolved.url) ? resolved.url : NULL;
+
     unsigned stream_conns = 1;
     pthread_mutex_lock(&orbit.mutex);
+    if (fallback_url)
+        copy_text(j->resolved_url, sizeof j->resolved_url, active_url);
     stream_conns = j->transfer_connections ? j->transfer_connections : 1;
     pthread_mutex_unlock(&orbit.mutex);
 
-    slot = pkg_stream_register(resolved.url, resolved.source, meta.size, stream_conns,
+    slot = pkg_stream_register(active_url, fallback_url, resolved.source, meta.size, stream_conns,
                                meta.header, meta.header_len,
                                resuming ? saved_token : NULL, active_token,
                                local_url, sizeof local_url);
@@ -1808,6 +1959,7 @@ finish:
         pkg_stream_unregister(slot);
 
     OPENSSL_cleanse(resolved.url, sizeof resolved.url);
+    OPENSSL_cleanse(saved_resolved, sizeof saved_resolved);
     OPENSSL_cleanse(meta.final_url, sizeof meta.final_url);
 
     bool notify_done = false, notify_err = false, fell_back = false;
@@ -1821,6 +1973,7 @@ finish:
         j->stream_task[0] = 0;
         j->stream_token[0] = 0;
         j->stream_content_id[0] = 0;
+        OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         copy_text(j->status, sizeof j->status, "complete");
         copy_text(j->verification, sizeof j->verification, "size");
         copy_text(j->delivery_phase, sizeof j->delivery_phase, "Installed directly on PS4.");
@@ -1830,6 +1983,7 @@ finish:
         j->stream_task[0] = 0;
         j->stream_token[0] = 0;
         j->stream_content_id[0] = 0;
+        OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         j->received = 0;
         copy_text(j->status, sizeof j->status, "cancelled");
         j->delivery_phase[0] = 0;
@@ -1895,6 +2049,10 @@ static void run_job(Job *j) {
     memcpy(t.live, j->range_received, sizeof t.live);
     pthread_mutex_lock(&orbit.mutex);
     t.policy = orbit.download_policy;
+    if (j->resolved_url[0] && (!guarded(&t) || address_allowed(&t, j->resolved_url))) {
+        t.direct = malloc(8192);
+        if (t.direct) copy_text(t.direct, 8192, j->resolved_url);
+    }
     pthread_mutex_unlock(&orbit.mutex);
     int dir = -1;
     char partial[192], note[256] = "";
@@ -2177,11 +2335,28 @@ static void run_job(Job *j) {
                 copy_text(t.error, sizeof t.error, "Could not initialize transfer.");
                 goto finish;
             }
-            if ((j->force_single || probe_no_range) && t.offset == 0)
-                curl_easy_setopt(c, CURLOPT_HTTPHEADER, conditions);
-            else
-                set_range(c, t.offset, r->size, conditions);
-            rc = curl_easy_perform(c);
+            for (unsigned r416 = 0;; r416++) {
+                if ((j->force_single || probe_no_range) && t.offset == 0)
+                    curl_easy_setopt(c, CURLOPT_HTTPHEADER, conditions);
+                else
+                    set_range(c, t.offset, r->size, conditions);
+                rc = curl_easy_perform(c);
+                if (rc == CURLE_OK && t.accepted) break;
+                if (t.offset > 0 && t.offset < r->size && t.status == 416 && !controlled(&t) && r416 < 3U) {
+                    t.offset += t.written;
+                    t.written = 0;
+                    t.accepted = false;
+                    t.error[0] = 0;
+                    t.status = 0;
+                    if (wait_controlled(&t, (unsigned)(transfer_416_cooldown_secs() * 1000.0))) {
+                        rc = CURLE_ABORTED_BY_CALLBACK;
+                        break;
+                    }
+                    continue;
+                }
+                if (t.status == 416) rc = CURLE_RANGE_ERROR;
+                break;
+            }
             curl_easy_cleanup(c);
             c = NULL;
             if (rc != CURLE_OK || !t.accepted) {
@@ -2308,10 +2483,12 @@ finish:
         if (until > orbit.source_retry_at[retry_source(j)]) orbit.source_retry_at[retry_source(j)] = until;
     }
     if (done) {
+        OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         copy_text(j->status, sizeof j->status, "complete");
         copy_text(j->verification, sizeof j->verification, r->sha256[0] ? "sha256" : "size");
         copy_text(j->error, sizeof j->error, note);
     } else if (j->cancel) {
+        OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         copy_text(j->status, sizeof j->status, "cancelled");
         j->error[0] = 0;
         if (j->remove)
@@ -2390,6 +2567,10 @@ static unsigned connection_budget(const Job *j, unsigned reserved) {
     unsigned share = ORBIT_MAX_RANGES / max_active;
     if (setting > share) setting = share ? share : 1;
     if (!strcmp(j->delivery, "torbox") && setting > 8) setting = 8;
+    const char *budget_url = j->resolved_url[0] ? j->resolved_url : j->release.url;
+    char host[128] = "";
+    link_host(budget_url, host, sizeof host);
+    setting = host_rate_limit_cap(host, setting);
     if (reserved >= ORBIT_MAX_RANGES) return 1;
     if (setting > ORBIT_MAX_RANGES - reserved) setting = ORBIT_MAX_RANGES - reserved;
     return setting;

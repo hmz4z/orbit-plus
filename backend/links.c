@@ -149,6 +149,17 @@ static bool rar_part(const char *name) {
     while (digits && isdigit((unsigned char)name[digits - 1])) digits--;
     return digits < n - 4 && digits >= 5 && !strncasecmp(name + digits - 5, ".part", 5);
 }
+static bool split_archive_part(const char *name) {
+    if (rar_part(name)) return true;
+    size_t n = strlen(name);
+    if (n <= 4 || name[n - 4] != '.') return false;
+    unsigned char a = (unsigned char)name[n - 3];
+    unsigned char b = (unsigned char)name[n - 2];
+    unsigned char c = (unsigned char)name[n - 1];
+    if (isdigit(a) && isdigit(b) && isdigit(c)) return true;
+    if ((a == 'r' || a == 'R' || a == 'z' || a == 'Z') && isdigit(b) && isdigit(c)) return true;
+    return false;
+}
 void link_kind(Release *r) {
     const char *name = r->filename;
     r->compression[0] = 0;
@@ -254,8 +265,10 @@ typedef struct {
     int tier;
     bool as_stream;
     bool fallback_direct;
+    bool split_part;
     char title_id[10];
     Release release;
+    char final_url[sizeof ((Release *)0)->url];
     char etag[256], modified[128];
 } Probed;
 static void sort_probed(Probed *items, unsigned count) {
@@ -304,7 +317,7 @@ static void replace_check(void) {
     copy_text(r.source, sizeof r.source, "link");
     copy_text(r.id, sizeof r.id, "link-check");
     char error[256] = {0}, job_id[sizeof ((Job *)0)->id] = {0};
-    char etag[256] = {0}, modified[128] = {0};
+    char etag[256] = {0}, modified[128] = {0}, final_url[sizeof r.url] = {0};
     int invalid = -1;
     if (stream) {
         PkgStreamMeta meta;
@@ -318,6 +331,7 @@ static void replace_check(void) {
             link_id(r.url, r.id, sizeof r.id);
             copy_text(etag, sizeof etag, meta.etag);
             copy_text(modified, sizeof modified, meta.modified);
+            copy_text(final_url, sizeof final_url, meta.final_url);
         }
         OPENSSL_cleanse(meta.final_url, sizeof meta.final_url);
     } else {
@@ -331,6 +345,7 @@ static void replace_check(void) {
             link_id(r.url, r.id, sizeof r.id);
             copy_text(etag, sizeof etag, probe.etag);
             copy_text(modified, sizeof modified, probe.modified);
+            copy_text(final_url, sizeof final_url, probe.final_url);
         }
         OPENSSL_cleanse(probe.final_url, sizeof probe.final_url);
     }
@@ -344,11 +359,17 @@ static void replace_check(void) {
         Job *job = job_find(replace);
         if (!job) copy_text(error, sizeof error, "This download is no longer in Downloads.");
         else if (job_replace_link_locked(job, &r, etag, modified, error, sizeof error) == 200) {
+            if (final_url[0] && strcmp(final_url, r.url) &&
+                (stream ? link_stream_url_allowed(final_url) : link_url_allowed(final_url)))
+                copy_text(job->resolved_url, sizeof job->resolved_url, final_url);
+            else
+                OPENSSL_cleanse(job->resolved_url, sizeof job->resolved_url);
             copy_text(job_id, sizeof job_id, job->id);
             queued = true;
         }
     }
     pthread_mutex_unlock(&orbit.mutex);
+    OPENSSL_cleanse(final_url, sizeof final_url);
     OPENSSL_cleanse(r.url, sizeof r.url);
     pthread_mutex_lock(&lock);
     Item *item = &batch.items[0];
@@ -378,6 +399,7 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
         int stream_tier = -1;
         bool item_stream = stream_install;
         bool item_fallback = false;
+        bool item_split = false;
         int invalid = -1;
         if (!probed) {
             copy_text(error, sizeof error, "Could not check links right now.");
@@ -412,7 +434,8 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                     r.size = probe.size;
                     link_kind(&r);
                     link_id(r.url, r.id, sizeof r.id);
-                    if (r.compression[0] || meta.http_status == 200 || meta.http_status == 416 ||
+                    bool is_split = split_archive_part(r.filename);
+                    if (r.compression[0] || is_split || meta.http_status == 200 || meta.http_status == 416 ||
                         !strcmp(r.format, "PKG")) {
                         copy_text(etag, sizeof etag, probe.etag);
                         copy_text(modified, sizeof modified, probe.modified);
@@ -420,6 +443,7 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                         extract_title_id_in_name(r.filename, stream_title_id);
                         item_stream = false;
                         item_fallback = true;
+                        item_split = is_split;
                         invalid = 0;
                         error[0] = 0;
                     }
@@ -465,8 +489,12 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
             probed[valid].tier = tier;
             probed[valid].as_stream = item_stream;
             probed[valid].fallback_direct = item_fallback;
+            probed[valid].split_part = item_split;
             copy_text(probed[valid].title_id, sizeof probed[valid].title_id, stream_title_id);
             probed[valid].release = r;
+            if (final_url[0] && strcmp(final_url, r.url) &&
+                (item_stream ? link_stream_url_allowed(final_url) : link_url_allowed(final_url)))
+                copy_text(probed[valid].final_url, sizeof probed[valid].final_url, final_url);
             copy_text(probed[valid].etag, sizeof probed[valid].etag, etag);
             copy_text(probed[valid].modified, sizeof probed[valid].modified, modified);
             valid++;
@@ -524,9 +552,11 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                                                                after, error, sizeof error, &job)
                                : job_create_link_options_locked(&p->release, &drive, p->etag,
                                                                 p->modified,
-                                                                p->fallback_direct ? true : auto_install,
+                                                                p->split_part ? false : (p->fallback_direct ? true : auto_install),
                                                                 after, error, sizeof error, &job);
                 if ((code == 200 || code == 201) && job) {
+                    if (p->final_url[0])
+                        copy_text(job->resolved_url, sizeof job->resolved_url, p->final_url);
                     copy_text(job_id, sizeof job_id, job->id);
                     queued = true;
                     if (p->fallback_direct) fallback_count++;
@@ -550,6 +580,7 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
             }
             pthread_mutex_unlock(&orbit.mutex);
             OPENSSL_cleanse(p->release.url, sizeof p->release.url);
+            OPENSSL_cleanse(p->final_url, sizeof p->final_url);
             pthread_mutex_lock(&lock);
             Item *item = &batch.items[p->index];
             OPENSSL_cleanse(item->url, sizeof item->url);
@@ -558,9 +589,11 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
             copy_text(item->message, sizeof item->message,
                       !queued ? error
                       : p->fallback_direct
-                          ? (p->release.compression[0]
-                                 ? "Archive queued as Download & install (cannot stream directly)."
-                                 : "Queued as Download & install (cannot stream directly).")
+                          ? (p->split_part
+                                 ? "Split archive part queued as a normal download (cannot stream directly)."
+                                 : p->release.compression[0]
+                                       ? "Archive queued as Download & install (cannot stream directly)."
+                                       : "Queued as Download & install (cannot stream directly).")
                           : "Added to Downloads.");
             copy_text(item->job_id, sizeof item->job_id, job_id);
             pthread_mutex_unlock(&lock);
@@ -578,8 +611,10 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
         }
     }
     if (probed) {
-        for (unsigned k = 0; k < valid; k++)
+        for (unsigned k = 0; k < valid; k++) {
             OPENSSL_cleanse(probed[k].release.url, sizeof probed[k].release.url);
+            OPENSSL_cleanse(probed[k].final_url, sizeof probed[k].final_url);
+        }
         free(probed);
     }
 }

@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -238,6 +239,7 @@ int job_delete_partial_locked(Job *j, char *err, size_t cap) {
         j->stream_task[0] = 0;
         j->stream_token[0] = 0;
         j->stream_content_id[0] = 0;
+        OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         j->received = 0;
         j->segmented = false;
         j->range_count = 0;
@@ -299,6 +301,7 @@ int history_clear_locked(const cJSON *input, char *err, size_t cap) {
         if (orbit.jobs[i].id[0] && (!filter || !strcmp(orbit.jobs[i].status, status)) &&
             removable(&orbit.jobs[i])) {
             if (orbit.jobs[i].stream_task[0]) (void)package_platform_cancel(orbit.jobs[i].stream_task);
+            OPENSSL_cleanse(orbit.jobs[i].resolved_url, sizeof orbit.jobs[i].resolved_url);
             memset(&orbit.jobs[i], 0, sizeof(Job));
         }
     int rc = state_save_locked();
@@ -796,6 +799,7 @@ int job_replace_link_locked(Job *j, const Release *r, const char *etag, const ch
     }
     Job previous = *j;
     copy_text(j->release.url, sizeof j->release.url, r->url);
+    OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
     copy_text(j->etag, sizeof j->etag, etag);
     copy_text(j->modified, sizeof j->modified, modified);
     copy_text(j->status, sizeof j->status, "queued");
@@ -857,6 +861,7 @@ int job_refresh_link_locked(Job *j, const Release *r, const Storage *pin,
     close(dir);
     Job previous = *j;
     copy_text(j->release.url, sizeof j->release.url, r->url);
+    OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
     copy_text(j->etag, sizeof j->etag, etag);
     copy_text(j->modified, sizeof j->modified, modified);
     copy_text(j->status, sizeof j->status, "queued");
@@ -1057,6 +1062,7 @@ int job_action_locked(Job *j, const char *action, bool remove, char *err, size_t
                 j->stream_task[0] = 0;
                 j->stream_token[0] = 0;
                 j->stream_content_id[0] = 0;
+                OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
                 j->received = 0;
                 j->delivery_phase[0] = 0;
             }

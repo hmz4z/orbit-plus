@@ -23,4 +23,10 @@ static inline unsigned download_connections(unsigned count, unsigned attempts) {
     while (attempts-- && count > 1) count /= 2;
     return count ? count : 1;
 }
+static inline unsigned step_down_conns(unsigned cur) {
+    return cur > 6 ? 6 : (cur > 4 ? 4 : (cur > 2 ? 2 : 1));
+}
+unsigned host_rate_limit_cap(const char *host, unsigned requested);
+bool host_rate_limit_limited(const char *host);
+void host_rate_limit_record(const char *host, unsigned safe_conns);
 #endif
