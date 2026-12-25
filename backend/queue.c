@@ -690,6 +690,7 @@ int job_create_link_locked(const Release *r, const Storage *s, const char *etag,
     return job_create_link_options_locked(r, s, etag, modified, orbit.auto_install, NULL, err, cap, result);
 }
 int job_create_stream_link_locked(const Release *r, const char *etag, const char *modified,
+                                  const char *content_id, bool patch,
                                   const char *install_after, char *err, size_t cap, Job **result) {
     if (orbit.stop) {
         copy_text(err, cap, "Orbit is stopping. Reconnect after restarting it.");
@@ -730,6 +731,12 @@ int job_create_stream_link_locked(const Release *r, const char *etag, const char
             copy_text(err, cap, "This link is already in Downloads.");
             return 409;
         }
+        if (content_id && content_id[0] && !strcmp(j->delivery, "stream") && !removable(j) &&
+            j->stream_content_id[0] && !strcmp(j->stream_content_id, content_id) &&
+            j->stream_patch == patch && j->total == r->size) {
+            copy_text(err, cap, "This package is already in Downloads. Use Replace link on the existing download if you want to switch mirrors.");
+            return 409;
+        }
     }
     if (finished < 0) finished = unused;
     if (finished < 0 && orbit.job_count >= ORBIT_MAX_JOBS) {
@@ -739,6 +746,8 @@ int job_create_stream_link_locked(const Release *r, const char *etag, const char
     Job j = {0};
     j.release = *r;
     copy_text(j.delivery, sizeof j.delivery, "stream");
+    copy_text(j.stream_content_id, sizeof j.stream_content_id, content_id ? content_id : "");
+    j.stream_patch = patch;
     copy_text(j.etag, sizeof j.etag, etag ? etag : "");
     copy_text(j.modified, sizeof j.modified, modified ? modified : "");
     j.order = last_order + 1;

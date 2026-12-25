@@ -266,7 +266,9 @@ typedef struct {
     bool as_stream;
     bool fallback_direct;
     bool split_part;
+    bool stream_patch;
     char title_id[10];
+    char content_id[49];
     Release release;
     char final_url[sizeof ((Release *)0)->url];
     char etag[256], modified[128];
@@ -397,6 +399,8 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
         char error[256] = {0};
         char etag[256] = {0}, modified[128] = {0}, final_url[sizeof r.url] = {0};
         char stream_title_id[10] = {0};
+        char stream_content_id[49] = {0};
+        bool stream_patch = false;
         int stream_tier = -1;
         bool item_stream = stream_install;
         bool item_fallback = false;
@@ -418,6 +422,8 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                 copy_text(modified, sizeof modified, meta.modified);
                 copy_text(final_url, sizeof final_url, meta.final_url);
                 copy_text(stream_title_id, sizeof stream_title_id, meta.title_id);
+                copy_text(stream_content_id, sizeof stream_content_id, meta.content_id);
+                stream_patch = meta.patch;
                 stream_tier = stream_pkg_tier(&meta, r.filename, final_url, r.url);
             } else if (!orbit.stop && !atomic_load(&cancel) &&
                        !strstr(error, "PS5") && !strstr(error, "web page") &&
@@ -491,7 +497,9 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
             probed[valid].as_stream = item_stream;
             probed[valid].fallback_direct = item_fallback;
             probed[valid].split_part = item_split;
+            probed[valid].stream_patch = stream_patch;
             copy_text(probed[valid].title_id, sizeof probed[valid].title_id, stream_title_id);
+            copy_text(probed[valid].content_id, sizeof probed[valid].content_id, stream_content_id);
             probed[valid].release = r;
             if (final_url[0] && strcmp(final_url, r.url) &&
                 (item_stream ? link_stream_url_allowed(final_url) : link_url_allowed(final_url)))
@@ -550,6 +558,7 @@ static void check_batch(unsigned count, Storage pin, bool auto_install, bool str
                 Job *job = NULL;
                 int code = p->as_stream
                                ? job_create_stream_link_locked(&p->release, p->etag, p->modified,
+                                                               p->content_id, p->stream_patch,
                                                                after, error, sizeof error, &job)
                                : job_create_link_options_locked(&p->release, &drive, p->etag,
                                                                 p->modified,

@@ -571,6 +571,7 @@ static void *worker(void *unused) {
                 copy_text(srel.title, sizeof srel.title, resolved.title[0] ? resolved.title : srel.filename);
                 link_kind(&srel);
                 code = job_create_stream_link_locked(&srel, stream_meta.etag, stream_meta.modified,
+                                                     stream_meta.content_id, stream_meta.patch,
                                                      NULL, error, sizeof error, &job);
                 memset(&srel, 0, sizeof srel);
             } else {

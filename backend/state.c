@@ -187,6 +187,7 @@ static cJSON *job_json(const Job *j, bool private_fields) {
         if (j->stream_task[0]) S("streamTask", stream_task);
         if (j->stream_token[0]) S("streamToken", stream_token);
         if (j->stream_content_id[0]) S("streamContentId", stream_content_id);
+        if (j->stream_patch) cJSON_AddBoolToObject(o, "streamPatch", true);
         if (j->force_single) cJSON_AddBoolToObject(o, "forceSingle", true);
         if (j->resolved_url[0] && strcmp(j->status, "complete") && strcmp(j->status, "cancelled"))
             S("resolvedUrl", resolved_url);
@@ -595,6 +596,7 @@ int state_load(void) {
         const char *scid = json_text(x, "streamContentId");
         if (scid[0] && strlen(scid) < sizeof j->stream_content_id)
             copy_text(j->stream_content_id, sizeof j->stream_content_id, scid);
+        j->stream_patch = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "streamPatch"));
         j->force_single = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "forceSingle"));
         const char *rurl = json_text(x, "resolvedUrl");
         if (rurl[0] && strlen(rurl) < sizeof j->resolved_url &&

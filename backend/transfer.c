@@ -1694,6 +1694,7 @@ static int fallback_stream_to_direct_locked(Job *j, long http_status, int curl_c
     j->stream_task[0] = 0;
     j->stream_token[0] = 0;
     j->stream_content_id[0] = 0;
+    j->stream_patch = false;
     copy_text(j->delivery, sizeof j->delivery, "direct");
     j->delivery_phase[0] = 0;
     copy_text(j->storage_id, sizeof j->storage_id, chosen.id);
@@ -1879,6 +1880,7 @@ static void run_stream_job(Job *j) {
     copy_text(j->stream_task, sizeof j->stream_task, task_id);
     copy_text(j->stream_token, sizeof j->stream_token, active_token);
     copy_text(j->stream_content_id, sizeof j->stream_content_id, meta.content_id);
+    j->stream_patch = meta.patch;
     copy_text(j->delivery_phase, sizeof j->delivery_phase, "Installing directly on PS4…");
     state_save_locked();
     pthread_cond_broadcast(&orbit.changed);
@@ -1914,12 +1916,21 @@ static void run_stream_job(Job *j) {
             uint64_t sent = pkg_stream_bytes_sent(slot);
             uint64_t rx_up = pkg_stream_bytes_received(slot);
             uint64_t cur = 0;
-            if (progress.received > 0 && progress.total == tot)
+            if (resuming && progress.total > 0 && progress.total < tot) {
+                /* On PS4 BGFT, a resumed task reports progress.total as the remaining
+                 * bytes for this session and progress.received starting from 0. */
+                uint64_t already = tot - progress.total;
+                if (progress.received > 0)
+                    cur = already + progress.received;
+                else
+                    cur = (already > base_received ? already : base_received) + sent;
+            } else if (progress.received > 0 && progress.total == tot) {
                 cur = progress.received;
-            else if (progress.received > 0 && progress.total > 0)
+            } else if (progress.received > 0 && progress.total > 0) {
                 cur = (uint64_t)((double)progress.received / (double)progress.total * (double)tot);
-            else
+            } else {
                 cur = base_received + sent;
+            }
             if (tot && cur > tot) cur = tot;
 
             /* PS4 BGFT bumps progress.received in coarse multi-MB steps, and
@@ -2031,7 +2042,7 @@ finish:
             pkg_stream_cancel(slot);
         if (!done && task_id[0])
             (void)package_platform_cancel(task_id);
-        else if (!done && want_cancel && saved_task[0])
+        else if (!done && !keep_for_resume && saved_task[0])
             (void)package_platform_cancel(saved_task);
     }
     if (slot >= 0)
@@ -2052,6 +2063,7 @@ finish:
         j->stream_task[0] = 0;
         j->stream_token[0] = 0;
         j->stream_content_id[0] = 0;
+        j->stream_patch = false;
         OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         copy_text(j->status, sizeof j->status, "complete");
         copy_text(j->verification, sizeof j->verification, "size");
@@ -2062,6 +2074,7 @@ finish:
         j->stream_task[0] = 0;
         j->stream_token[0] = 0;
         j->stream_content_id[0] = 0;
+        j->stream_patch = false;
         OPENSSL_cleanse(j->resolved_url, sizeof j->resolved_url);
         j->received = 0;
         copy_text(j->status, sizeof j->status, "cancelled");
@@ -2072,6 +2085,7 @@ finish:
             j->stream_task[0] = 0;
             j->stream_token[0] = 0;
             j->stream_content_id[0] = 0;
+            j->stream_patch = false;
         }
         copy_text(j->status, sizeof j->status, "paused");
         copy_text(j->delivery_phase, sizeof j->delivery_phase,
@@ -2085,6 +2099,7 @@ finish:
             j->stream_task[0] = 0;
             j->stream_token[0] = 0;
             j->stream_content_id[0] = 0;
+            j->stream_patch = false;
         }
         copy_text(j->status, sizeof j->status, "error");
         j->delivery_phase[0] = 0;

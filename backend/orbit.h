@@ -25,7 +25,7 @@ int futimens(int fd, const struct timespec times[2]);
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
 #define ORBIT_DEFAULT_CONNECTIONS 8
-#define ORBIT_VERSION "0.2.23"
+#define ORBIT_VERSION "0.2.24"
 #define ORBIT_SOURCE_NOTICE_VERSION 1
 #define ORBIT_SOURCE_ARCHIVE 1U
 #define ORBIT_SOURCE_VIKINGFILE 2U
@@ -83,6 +83,7 @@ typedef struct {
     char stream_task[49];       /* Persisted PS4 BGFT task id ("bgft:<n>") while paused/resumable. */
     char stream_token[65];      /* Stable 64-hex loopback proxy token for resuming the same BGFT URL. */
     char stream_content_id[49]; /* Content ID from PKG header for resumed stream completion. */
+    bool stream_patch;          /* True when the stream PKG header carries a patch flag. */
     bool force_single;          /* Persisted: download sequentially in 1 connection from byte 0. */
     bool range_fallback_used;   /* Runtime only: prevents repeated 416 fallback loops within a run. */
     char resolved_url[sizeof ((Release *)0)->url]; /* Redirect target; persisted in state.json while unfinished, never exposed in API. */
@@ -283,7 +284,8 @@ int job_create_link_options_locked(const Release *release, const Storage *destin
                                    char *error, size_t cap, Job **result);
 /* A direct PKG URL installed via Orbit's loopback HTTP proxy (1x space, no local staging copy). */
 int job_create_stream_link_locked(const Release *release, const char *etag,
-                                  const char *modified, const char *install_after,
+                                  const char *modified, const char *content_id, bool patch,
+                                  const char *install_after,
                                   char *error, size_t cap, Job **result);
 /* Returns the newest unfinished earlier-tier job for the same title/CUSA, or NULL. */
 const Job *job_find_earlier_tier_locked(const Job *target);

@@ -173,7 +173,9 @@ static int submit_task(const char *path, const char *name, const char *content_i
     if (!code) snprintf(result_id, 49, "bgft:%d", task);
     pthread_mutex_unlock(&platform_lock);
     if ((uint32_t)code == 0x80990088u || (uint32_t)code == 0x80990015u)
-        copy_text(error, cap, "The console refused to replace an installed package. The existing installation and downloaded file were kept.");
+        copy_text(error, cap, remote
+            ? "A download or installation for this package already exists on the PS4. Check PS4 Notifications -> Downloads, or cancel the existing task first."
+            : "The console refused to replace an installed package. The existing installation and downloaded file were kept.");
     else if (code)
         snprintf(error, cap, "The PS4 could not install this package (0x%08x). Check free space, package compatibility and your jailbreak. The downloaded file was kept.", (unsigned)code);
     return code;
@@ -488,12 +490,21 @@ int package_platform_poll_ex(const char *id, PackageProgress *result, bool unreg
     /* "error-80990004" fails like a package the PS4 can't install from a computer. */
     bool failed = mode && (!strcmp(mode, "error") || !strcmp(mode, "error-80990004") ||
                            !strcmp(mode, "error-80991502"));
+    bool hold_rem = mode && !strncmp(mode, "hold-rem:", 9);
+    bool hold = mode && (!strcmp(mode, "hold") || hold_rem);
     if (!mode || !valid_test_task(id) || !strcmp(mode, "lost") ||
-        (strcmp(mode, "installed") && strcmp(mode, "hold") && !failed &&
+        (strcmp(mode, "installed") && !hold && !failed &&
          strcmp(submitted_task, id) && !marked_installed(id)))
         return -1;
-    copy_text(result->state, sizeof result->state, !strcmp(mode, "hold") ? "installing" : failed ? "error" : "completed");
-    result->total = 4096; result->received = !strcmp(mode, "hold") ? 2048 : 4096;
+    copy_text(result->state, sizeof result->state, hold ? "installing" : failed ? "error" : "completed");
+    unsigned long long rem_tot = 0, rem_rx = 0;
+    if (hold_rem && sscanf(mode + 9, "%llu:%llu", &rem_tot, &rem_rx) == 2 && rem_tot > 0) {
+        result->total = (uint64_t)rem_tot;
+        result->received = (uint64_t)rem_rx;
+    } else {
+        result->total = 4096;
+        result->received = hold ? 2048 : 4096;
+    }
     if (failed) {
         if (!strcmp(mode, "error-80990004")) result->error = (int)0x80990004u;
         else if (!strcmp(mode, "error-80991502")) {
