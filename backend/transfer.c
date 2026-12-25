@@ -959,6 +959,9 @@ static CURLcode run_ranges(Transfer *owner, struct curl_slist *conditions) {
                             active_conns++;
                             clean_done = 0;
                             last_limit_s = up_s;
+                            if (active_conns == 2) limit_hits[2] = 0;
+                            else if (active_conns <= ORBIT_MAX_RANGES && limit_hits[active_conns] > 0)
+                                limit_hits[active_conns]--;
                             char host[128] = "";
                             link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
                             host_rate_limit_success(host, active_conns);
@@ -1246,11 +1249,17 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
                         if (!part->via_direct) remember_storage(owner, handles[i]);
                         clean_done++;
                         double up_s = seconds();
-                        if (active_conns < safe_ceiling && clean_done >= 12U &&
+                        unsigned need_done = active_conns * 2U;
+                        if (need_done < 2U) need_done = 2U;
+                        if (need_done > 12U) need_done = 12U;
+                        if (active_conns < safe_ceiling && clean_done >= need_done &&
                             (last_limit_s == 0.0 || up_s - last_limit_s >= 30.0)) {
                             active_conns++;
                             clean_done = 0;
                             last_limit_s = up_s;
+                            if (active_conns == 2) limit_hits[2] = 0;
+                            else if (active_conns <= ORBIT_MAX_RANGES && limit_hits[active_conns] > 0)
+                                limit_hits[active_conns]--;
                             char host[128] = "";
                             link_host(owner->direct && owner->direct[0] ? owner->direct : owner->release->url, host, sizeof host);
                             host_rate_limit_success(host, active_conns);
@@ -1823,7 +1832,10 @@ static void run_stream_job(Job *j) {
     pthread_mutex_lock(&orbit.mutex);
     if (fallback_url)
         copy_text(j->resolved_url, sizeof j->resolved_url, active_url);
-    stream_conns = j->transfer_connections ? j->transfer_connections : 1;
+    if (!j->force_single) {
+        unsigned cfg = orbit.download_connections ? orbit.download_connections : ORBIT_DEFAULT_CONNECTIONS;
+        stream_conns = j->transfer_connections > cfg ? j->transfer_connections : cfg;
+    }
     pthread_mutex_unlock(&orbit.mutex);
 
     slot = pkg_stream_register(active_url, fallback_url, resolved.source, meta.size, stream_conns,
