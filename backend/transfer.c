@@ -1928,9 +1928,11 @@ static void run_stream_job(Job *j) {
             uint64_t sent = pkg_stream_bytes_sent(slot);
             uint64_t rx_up = pkg_stream_bytes_received(slot);
             uint64_t cur = 0;
-            if (resuming && progress.total > 0 && progress.total < tot) {
-                /* On PS4 BGFT, a resumed task reports progress.total as the remaining
-                 * bytes for this session and progress.received starting from 0. */
+            bool bgft_remaining = progress.total > 0 && progress.total < tot &&
+                                  (resuming || progress.total > 4096ULL);
+            if (bgft_remaining) {
+                /* On PS4 BGFT, a resumed or internally reconnected task reports
+                 * progress.total as the remaining bytes and progress.received from 0. */
                 uint64_t already = tot - progress.total;
                 if (progress.received > 0)
                     cur = already + progress.received;

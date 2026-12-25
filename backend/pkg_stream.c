@@ -169,7 +169,7 @@ static uint64_t stream_launch_gap_base_ms(void) {
 #ifdef ORBIT_TEST
     return 50ULL;
 #else
-    return 2500ULL;
+    return 4000ULL;
 #endif
 }
 
@@ -1108,8 +1108,10 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
 
         uint64_t now_ms = monotonic_ms();
 
-        /* 1. Fill ring up to active_limit with consecutive chunks. */
-        while (!want_chunk_grow && now_ms >= cooldown_until_ms && now_ms >= next_launch_ms &&
+        /* 1. Fill ring up to active_limit with consecutive chunks.
+         * Never let background slots steal RPM tokens while ring[head] is failed. */
+        bool head_failed = in_ring > 0 && ring[head].failed;
+        while (!want_chunk_grow && !head_failed && now_ms >= cooldown_until_ms && now_ms >= next_launch_ms &&
                in_ring < active_limit && next_assign <= end) {
             unsigned idx = (head + in_ring) % n_slots;
             RingChunk *rc = &ring[idx];
@@ -1139,16 +1141,21 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
         }
         if (!ok) break;
 
-        /* 2. Relaunch any failed chunks whose backoff elapsed. Always let `head` retry. */
+        /* 2. Relaunch any failed chunks whose backoff elapsed. Always prioritize
+         * ring[head] (k == 0) so PS4 BGFT never hits its ~20s read timeout. */
         bool any_backoff = (now_ms < cooldown_until_ms) ||
                            (launch_gap_ms > 0 && now_ms < next_launch_ms &&
-                            !want_chunk_grow && in_ring < active_limit && next_assign <= end);
+                            !want_chunk_grow && !head_failed && in_ring < active_limit && next_assign <= end);
         for (unsigned k = 0; k < in_ring; k++) {
+            if (head_failed && k > 0) break;
             unsigned idx = (head + k) % n_slots;
             RingChunk *rc = &ring[idx];
             if (!rc->failed) continue;
-            if (now_ms >= cooldown_until_ms && now_ms >= rc->retry_after_ms &&
-                now_ms >= next_launch_ms && (k == 0 || in_flight < active_limit)) {
+            bool ready = (k == 0)
+                             ? (now_ms >= rc->retry_after_ms)
+                             : (now_ms >= cooldown_until_ms && now_ms >= rc->retry_after_ms &&
+                                now_ms >= next_launch_ms && in_flight < active_limit);
+            if (ready) {
                 if (!launch_ring_chunk(multi, rc, active_url, url_gen)) {
                     ok = false;
                     break;
@@ -1292,12 +1299,13 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                         if (target_large_chunk > chunk_bytes &&
                             (uint64_t)(end - next_assign + 1) >= chunk_bytes * 2ULL) {
                             /* Small chunks tripped an RPM rate limit: upgrade chunk size
-                             * first instead of slashing concurrency down to 1. */
+                             * first and start gently at 4 connections so the spent RPM
+                             * bucket recovers before AIMD climbs 4 -> 5 -> 6. */
                             want_chunk_grow = true;
-                            unsigned cap = active_limit > 6U ? 6U : (active_limit < 2U ? 2U : active_limit);
+                            unsigned cap = active_limit > 4U ? 4U : (active_limit < 2U ? 2U : active_limit);
                             host_rate_limit_record(host, cap);
-                            if (active_limit > 6U) {
-                                active_limit = 6U;
+                            if (active_limit > 4U) {
+                                active_limit = 4U;
                                 atomic_store(&slot->active_segments, active_limit);
                                 curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                                 curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
@@ -1369,7 +1377,10 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                 rc->retries++;
                 rc->failed = true;
                 if (spurious_416) {
-                    rc->retry_after_ms = cooldown_until_ms;
+                    uint64_t cd = stream_416_cooldown_ms();
+                    rc->retry_after_ms = (rc == &ring[head])
+                                             ? (monotonic_ms() + (cd / 2ULL > 100ULL ? cd / 2ULL : cd))
+                                             : cooldown_until_ms;
                 } else {
                     uint64_t delay = (uint64_t)rc->retries * 300ULL;
                     if (delay > 2000ULL) delay = 2000ULL;
@@ -1473,11 +1484,12 @@ static bool stream_range_parallel(StreamSlot *slot, const char *url, const char 
                     head = 0;
                     for (unsigned i = 0; i < n_slots; i++)
                         ring[i].buf = arena + (size_t)i * (size_t)chunk_bytes;
-                    active_limit = n_slots > 6U ? 6U : n_slots;
+                    active_limit = n_slots > 4U ? 4U : n_slots;
                     safe_ceiling = n_slots;
                     memset(limit_hits, 0, sizeof limit_hits);
                     clean_chunks = 0;
                     last_limit_ms = monotonic_ms();
+                    next_launch_ms = last_limit_ms;
                     atomic_store(&slot->active_segments, active_limit);
                     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)active_limit);
                     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)active_limit);
