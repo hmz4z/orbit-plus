@@ -1,0 +1,12 @@
+#ifndef ORBIT_BUNDLE_H
+#define ORBIT_BUNDLE_H
+#include "orbit.h"
+/* Get everything and Update all: an ordered list added to Downloads one item at a time. */
+int bundle_start(void);
+void bundle_stop(void);
+/* POST /api/v1/bundles: {"action":"start"|"cancel", ...}. Returns an HTTP status. */
+int bundle_action(const cJSON *input, char *error, size_t cap);
+cJSON *bundle_status(void);
+/* True while Get everything / Update is actively adding this release (must hold orbit.mutex). */
+bool bundle_handles_release_locked(const char *release_id);
+#endif
