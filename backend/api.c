@@ -330,6 +330,8 @@ static enum MHD_Result json_response(struct MHD_Connection *c, unsigned code, cJ
     return rc;
 }
 static enum MHD_Result error(struct MHD_Connection *c, unsigned code, const char *message) {
+    if (code >= 500)
+        (void)diagnostics_usb_export_error("api", "http-5xx", (int)code, false);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "error", message);
     return json_response(c, code, o);
@@ -1372,6 +1374,14 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
             int code = diagnostics_export(input, &saved, e, sizeof e);
             cJSON_Delete(input);
             return code ? error(c, (unsigned)code, e) : json_response(c, 200, saved);
+        }
+        if (post && !strcmp(url, "/api/v1/diagnostics/client-error")) {
+            const char *reason = json_text(input, "reason");
+            bool exported = diagnostics_usb_export_error("tv-app", *reason ? reason : "client-error", 0, false);
+            cJSON_Delete(input);
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddBoolToObject(o, "exported", exported);
+            return json_response(c, 200, o);
         }
         if ((get || post) && !strcmp(url, "/api/v1/library")) {
             cJSON_Delete(input);

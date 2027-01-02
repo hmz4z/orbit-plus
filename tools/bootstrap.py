@@ -18,13 +18,13 @@ for name, expected in FILES.items():
         raise SystemExit(f'Checksum mismatch: {name}')
     destination.write_bytes(data)
     print(f'Verified cJSON v1.7.19/{name}')
-# elfldr (GPL-3.0-or-later, ps4-payload-dev/elfldr) at a4817404, the v0.7 release plus firmware
-# 13.52 and 14.00 support, which no release has yet. Orbit starts it through GoldHEN's payload
+# elfldr (GPL-3.0-or-later, ps4-payload-dev/elfldr) at 7c06abbf, the v0.7 release plus firmware
+# 13.52, 14.00, 14.02 and 14.04 support and signal reset, which no release has yet. Orbit starts it through GoldHEN's payload
 # loader when no ELF loader answers on 9021 (backend/loader_start.c). The SDK image builds it
 # (tools/Dockerfile.sdk.ps4); this copies it out once and checks it.
 ELFLDR = ROOT / '.deps/elfldr/elfldr.elf'
-ELFLDR_SHA256 = '068b82915e6f7721105898ad58bb1dadfbc7c40ce40accaee432441ee9b56e53'
-SDK_IMAGE = 'orbit-sdk-ps4:0.9-fw1400'
+ELFLDR_SHA256 = '3a3b7afefe753c272e3c72b00e0a34dee44dd4bb071e3571946331e2a89945b2'
+SDK_IMAGE = 'orbit-sdk-ps4:0.9-fw1404'
 ELFLDR.parent.mkdir(parents=True, exist_ok=True)
 if not ELFLDR.exists() or hashlib.sha256(ELFLDR.read_bytes()).hexdigest() != ELFLDR_SHA256:
     try:
@@ -37,7 +37,7 @@ if not ELFLDR.exists() or hashlib.sha256(ELFLDR.read_bytes()).hexdigest() != ELF
     if hashlib.sha256(data).hexdigest() != ELFLDR_SHA256:
         raise SystemExit('Checksum mismatch: elfldr.elf')
     ELFLDR.write_bytes(data)
-print('Verified elfldr a481740 (v0.7 + firmware 13.52 and 14.00)')
+print('Verified elfldr 7c06abbf (v0.7 + firmware 13.52, 14.00, 14.02 and 14.04)')
 ca = ROOT / '.deps/cacert.pem'
 if not ca.exists():
     ca.write_bytes(urllib.request.urlopen('https://curl.se/ca/cacert.pem', timeout=30).read())

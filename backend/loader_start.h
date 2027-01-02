@@ -45,6 +45,12 @@ typedef struct {
 int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
                                 LoaderStartTrace *trace);
 
+/* Unconditionally re-sends elfldr_path to goldhen_port (which SIGKILLs a wedged elfldr
+ * and starts a fresh copy), waits for the replacement to rebind `port`, and returns a
+ * connected socket fd or -1. */
+int loader_restart_connect_traced(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
+                                  LoaderStartTrace *trace);
+
 /* Streams `size` bytes to a loader connection, then lets the loader finish reading:
  * shuts the sending side and waits for the loader to close. Always closes fd. 0 on success. */
 int loader_send_bytes(int fd, const unsigned char *data, size_t size);

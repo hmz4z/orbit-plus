@@ -1,4 +1,4 @@
-/* The starter payload managers run (launcher/starter.c) and the pinned elfldr (a481740) that it,
+/* The starter payload managers run (launcher/starter.c) and the pinned elfldr (7c06abbf) that it,
  * restarts and the TV app send to GoldHEN when no ELF loader answers (backend/loader_start.c).
  * Saved on the console by backend/autoboot.c. */
 extern const unsigned char orbit_starter_image[], orbit_starter_image_end[];

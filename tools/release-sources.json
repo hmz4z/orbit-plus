@@ -4,15 +4,15 @@
     "url": "https://github.com/ps4-payload-dev/sdk/releases/download/v0.9/ps4-payload-sdk.zip",
     "sha256": "3190e88255a72161e5ce2f22a8ae8f638a2c5a9d1ff1e0209ed692d36b4d9ec5",
     "kind": "build-input",
-    "scope": "PS4 payload SDK v0.9 release; its crt1.o is replaced by one rebuilt from commit 573b4a0 (tools/Dockerfile.sdk.ps4)"
+    "scope": "PS4 payload SDK v0.9 release; its crt1.o is replaced by one rebuilt from commit ec404898 (tools/Dockerfile.sdk.ps4)"
   },
   {
-    "name": "ps4-payload-sdk-source-573b4a0.tar.gz",
-    "url": "https://codeload.github.com/ps4-payload-dev/sdk/tar.gz/573b4a0d0d5fa8695cfeee5f5e2f0447c550035d",
-    "commit": "573b4a0d0d5fa8695cfeee5f5e2f0447c550035d",
+    "name": "ps4-payload-sdk-source-ec404898.tar.gz",
+    "url": "https://codeload.github.com/ps4-payload-dev/sdk/tar.gz/ec404898c2829712d9b774cbf5ee6ad5c388a949",
+    "commit": "ec404898c2829712d9b774cbf5ee6ad5c388a949",
     "kind": "source",
-    "scope": "PS4 payload SDK at 573b4a0 (v0.9 plus firmware 13.52 and 14.00); crt1.o is built from its crt/",
-    "sha256": "9551320c52409de3bd15acc8cb8807591813748409ae4e7bac7a69b0e7288c4d"
+    "scope": "PS4 payload SDK at ec404898 (v0.9 plus firmware 13.52, 14.00, 14.02 and 14.04); crt1.o is built from its crt/",
+    "sha256": "a50228d605c1bccc4cb257f9ef3a731c793fd6b72c1c9137b8a8069e20290fb0"
   },
   {
     "name": "toolchain-llvm-18-0.5.4.tar.gz",
@@ -159,11 +159,11 @@
     "sha256": "f27144fb4bb158b38b2e603160c5254ae83a0285f1d59e5e9e5d04a52842ee67"
   },
   {
-    "name": "elfldr-source-a481740.tar.gz",
-    "url": "https://codeload.github.com/ps4-payload-dev/elfldr/tar.gz/a4817404f5cb2d5c177b05cd5e4548b74e6c2725",
-    "commit": "a4817404f5cb2d5c177b05cd5e4548b74e6c2725",
+    "name": "elfldr-source-7c06abbf.tar.gz",
+    "url": "https://codeload.github.com/ps4-payload-dev/elfldr/tar.gz/7c06abbf6e645ba8522a63c61dca1976c2961c32",
+    "commit": "7c06abbf6e645ba8522a63c61dca1976c2961c32",
     "kind": "source",
-    "scope": "elfldr at a481740 (v0.7 plus firmware 13.52 and 14.00), GPL-3.0-or-later; built by the SDK image and carried in the payload and the TV app package",
-    "sha256": "9d351ad25c57bc63f15d0a3ecbd9b7e5c45317d08e593d61d56a71dbb003c81c"
+    "scope": "elfldr at 7c06abbf (v0.7 plus firmware 13.52, 14.00, 14.02 and 14.04 and payload signal reset), GPL-3.0-or-later; built by the SDK image and carried in the payload and the TV app package",
+    "sha256": "57212cda0f977e5bc344f08958b1ea83d303f2d2b1483b1662fa6338980c3a68"
   }
 ]

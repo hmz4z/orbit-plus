@@ -41,4 +41,7 @@ void sleep_us(std::uint32_t microseconds);
 // Uses the system message dialog, then asks the shell to close the title.
 [[noreturn]] void startup_failure(const char *reason);
 
+// Best-effort copy of the native TV app log to an inserted USB drive on error.
+void export_logs_to_usb(const char *reason);
+
 } // namespace hui::sys

@@ -84,7 +84,7 @@ build/orbit_starter.elf: launcher/starter.c backend/loader_start.c backend/loade
 	$(PS4_CC) -std=c11 -O2 -Wall -Wextra -Werror -Ibackend launcher/starter.c backend/loader_start.c -o $@
 	$(PS4_STRIP) --strip-unneeded $@
 .deps/elfldr/elfldr.elf:
-	@echo "Missing $@: run tools/bootstrap.py (pinned elfldr a481740, built by the SDK image)." >&2; exit 1
+	@echo "Missing $@: run tools/bootstrap.py (pinned elfldr 7c06abbf, built by the SDK image)." >&2; exit 1
 payload-core: build/orbit_core.elf
 build/orbit_core.elf: $(SOURCES) $(HEADERS) $(GENERATED) Makefile
 	$(PS4_CC) $(CPPFLAGS) $(CFLAGS) -Wno-unreachable-code-generic-assoc -I$(PS4_LIB)/include $(SOURCES) -o $@ -L$(PS4_LIB)/lib -lcurl -lmicrohttpd -lssl -lcrypto $(ARCHIVE_LIBS) $(PS4_WRAPS)

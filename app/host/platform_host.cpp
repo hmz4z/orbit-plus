@@ -49,4 +49,9 @@ void quit()
     std::exit(0);
 }
 
+void export_logs_to_usb(const char *reason)
+{
+    (void)reason;
+}
+
 } // namespace hui::sys

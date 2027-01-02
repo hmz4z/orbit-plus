@@ -25,7 +25,7 @@ int futimens(int fd, const struct timespec times[2]);
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
 #define ORBIT_DEFAULT_CONNECTIONS 8
-#define ORBIT_VERSION "0.3.0"
+#define ORBIT_VERSION "0.3.1"
 #define ORBIT_SOURCE_NOTICE_VERSION 1
 #define ORBIT_SOURCE_ARCHIVE 1U
 #define ORBIT_SOURCE_VIKINGFILE 2U
@@ -420,6 +420,9 @@ void orbit_trace(const char *format, ...) __attribute__((format(printf, 1, 2)));
 cJSON *diagnostics_snapshot(void);
 /* Saves the report on a drive; 0 with {path, storageId, label} in *result, or an HTTP status. */
 int diagnostics_export(const cJSON *input, cJSON **result, char *error, size_t cap);
+/* Best-effort export of sanitized diagnostics and logs to an inserted USB drive on error.
+ * Call without orbit.mutex. */
+bool diagnostics_usb_export_error(const char *trigger, const char *detail, int code, bool force);
 
 /* Private hardware diagnostics only (-DORBIT_DIAGNOSTIC_LOCKS, never in a
  * release): every lock records the source line that holds it, and a watcher

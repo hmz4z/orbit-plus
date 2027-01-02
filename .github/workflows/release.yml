@@ -63,7 +63,7 @@ jobs:
         run: |
           sed 's|^FROM debian:trixie$|FROM debian:trixie AS orbit-sdk-ps4|' tools/Dockerfile.sdk.ps4 > /tmp/Dockerfile.ci
           printf '\n' >> /tmp/Dockerfile.ci
-          sed 's|^FROM orbit-sdk-ps4:0.9-fw1400$|FROM orbit-sdk-ps4|' Dockerfile >> /tmp/Dockerfile.ci
+          sed 's|^FROM orbit-sdk-ps4:0.9-fw1404$|FROM orbit-sdk-ps4|' Dockerfile >> /tmp/Dockerfile.ci
           grep -q '^FROM debian:trixie AS orbit-sdk-ps4$' /tmp/Dockerfile.ci
           grep -q '^FROM orbit-sdk-ps4$' /tmp/Dockerfile.ci
 

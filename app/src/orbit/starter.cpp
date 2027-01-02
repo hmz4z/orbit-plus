@@ -3,6 +3,9 @@
 
 #include "orbit/starter.hpp"
 #include "orbit/i18n.hpp"
+#ifdef ORBIT_PS4
+#include "platform/ps4/system.hpp"
+#endif
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -15,7 +18,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <utility>
 #include <vector>
 
@@ -248,11 +253,28 @@ Outcome send(const std::string &path, std::uint16_t port, int timeout_ms, std::s
     if (outcome == Outcome::sent)
     {
         // The loader starts the payload once it reads the end of the file.
-        // Wait for it to close its side, so nothing is cut short.
+        // Wait for it to close its side, so nothing is cut short, and check for loader errors.
         shutdown(fd, SHUT_WR);
+        std::string reply;
         char ignored[256];
-        while (recv(fd, ignored, sizeof(ignored), 0) > 0)
+        for (;;)
         {
+            const ssize_t n = recv(fd, ignored, sizeof(ignored), 0);
+            if (n > 0)
+            {
+                if (reply.size() < 512)
+                    reply.append(ignored, std::min(static_cast<std::size_t>(n), 512 - reply.size()));
+                continue;
+            }
+            if (n < 0 && errno == EINTR)
+                continue;
+            break;
+        }
+        if (reply.find("[elfldr.elf] Error") != std::string::npos ||
+            reply.find("[elfldr.elf] Unknown payload") != std::string::npos)
+        {
+            *error = tr("The ELF loader stopped taking Orbit part way.");
+            outcome = Outcome::failed;
         }
     }
     close(fd);
@@ -286,33 +308,69 @@ Result LoaderStarter::start()
     {
         result.version = payload.version;
         std::string error;
-        result.outcome = send(payload.path, port_, 10000, &error);
-        // A refused connection sent no bytes, so starting elfldr can't run Orbit twice.
-        // GoldHEN's PayLoader gets elfldr only (never Orbit, too big for it), and only
-        // when a copy can be read: an empty connection would wedge it.
-        if (result.outcome == Outcome::no_loader && goldhen_port_ != 0)
+        long long elfldr_bytes = 0;
+        const std::string elfldr =
+            goldhen_port_ != 0
+                ? (readable_elf(where_.saved_elfldr, &elfldr_bytes)     ? where_.saved_elfldr
+                   : readable_elf(where_.bundled_elfldr, &elfldr_bytes) ? where_.bundled_elfldr
+                                                                        : std::string())
+                : std::string();
+
+        auto launch_elfldr_and_send = [&](bool restarting) -> Outcome
         {
-            long long elfldr_bytes = 0;
-            const std::string elfldr = readable_elf(where_.saved_elfldr, &elfldr_bytes)     ? where_.saved_elfldr
-                                       : readable_elf(where_.bundled_elfldr, &elfldr_bytes) ? where_.bundled_elfldr
-                                                                                            : std::string();
             std::string loader_error;
-            if (!elfldr.empty() && send(elfldr, goldhen_port_, 10000, &loader_error) == Outcome::sent)
+            if (elfldr.empty() || send(elfldr, goldhen_port_, 10000, &loader_error) != Outcome::sent)
+                return restarting ? Outcome::failed : Outcome::no_loader;
+            started_elfldr = true;
+            // Let a fresh or restarting elfldr SIGKILL any wedged copy, sleep(1) and settle.
+            const int initial_wait_ms = restarting ? std::min(2500, std::max(0, elfldr_wait_ms_ / 4))
+                                                   : std::min(1200, std::max(0, elfldr_wait_ms_ / 3));
+            if (initial_wait_ms > 0)
+                usleep(static_cast<useconds_t>(initial_wait_ms) * 1000u);
+
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(std::max(elfldr_wait_ms_, 250));
+            Outcome out = Outcome::no_loader;
+            int transient_fails = 0;
+            for (;;)
             {
-                started_elfldr = true;
-                // Send Orbit once elfldr listens; until then its port refuses, so no
-                // bytes go anywhere.
-                result.outcome = Outcome::no_loader;
-                for (int waited = 0; result.outcome == Outcome::no_loader && waited < elfldr_wait_ms_;
-                     waited += 250)
+                out = send(payload.path, port_, 10000, &error);
+                if (out == Outcome::sent || out == Outcome::no_payload)
+                    break;
+                if (std::chrono::steady_clock::now() >= deadline)
+                    break;
+                if (out == Outcome::no_loader)
                 {
                     usleep(250000);
-                    result.outcome = send(payload.path, port_, 10000, &error);
+                    continue;
                 }
-                if (result.outcome == Outcome::no_loader)
-                    error = tr("GoldHEN's payload loader didn't start Orbit's elfldr. Check that "
-                               "GoldHEN's PayLoader Server is on, or start an ELF loader.");
+                if (restarting && transient_fails < 3)
+                {
+                    ++transient_fails;
+                    usleep(500000);
+                    continue;
+                }
+                break;
             }
+            if (out == Outcome::no_loader)
+                error = tr("GoldHEN's payload loader didn't start Orbit's elfldr. Check that "
+                           "GoldHEN's PayLoader Server is on, or start an ELF loader.");
+            return out;
+        };
+
+        result.outcome = send(payload.path, port_, 10000, &error);
+        // GoldHEN's PayLoader gets elfldr only (never Orbit, too big for it), and only
+        // when a copy can be read: an empty connection would wedge it. Also recover a
+        // wedged elfldr on port 9021 by re-sending elfldr to 9090 (which SIGKILLs it).
+        if (result.outcome == Outcome::no_loader && !elfldr.empty())
+        {
+            result.outcome = launch_elfldr_and_send(false);
+            if (result.outcome == Outcome::failed)
+                result.outcome = launch_elfldr_and_send(true);
+        }
+        else if (result.outcome == Outcome::failed && !elfldr.empty())
+        {
+            result.outcome = launch_elfldr_and_send(true);
         }
         result.detail = result.outcome == Outcome::sent
                             ? tr("Sent Orbit {version} to the ELF loader.",
@@ -330,6 +388,10 @@ Result LoaderStarter::start()
                       started_elfldr ? "started" : "no", result.detail.c_str());
         log_(line);
     }
+#ifdef ORBIT_PS4
+    if (result.outcome != Outcome::sent)
+        hui::sys::export_logs_to_usb(outcome_name(result.outcome));
+#endif
     return result;
 }
 

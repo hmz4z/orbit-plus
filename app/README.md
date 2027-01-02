@@ -10,7 +10,7 @@ the queue, storage and the catalogue still live in the payload, which keeps
 running when the app is closed. The app talks to it on `127.0.0.1:34177` and
 opens the console's own session, so no pairing code is needed.
 
-The app carries a copy of Orbit and of elfldr a481740 (v0.7 plus firmware 13.52 and 14.00). When nothing answers on
+The app carries a copy of Orbit and of elfldr 7c06abbf (v0.7 plus firmware 13.52, 14.00, 14.02 and 14.04). When nothing answers on
 Orbit's port, it sends Orbit to elfldr on `127.0.0.1:9021`. When nothing answers
 there either, it gives its elfldr to GoldHEN's payload loader on `9090`, waits for
 elfldr, then sends Orbit to it. GoldHEN's loader never gets Orbit itself (it can't

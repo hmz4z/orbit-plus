@@ -14,7 +14,7 @@ The shared service supplies catalogue data to both interfaces. Existing catalogu
 
 ```sh
 python3 -m venv .venv
-docker build -f tools/Dockerfile.sdk.ps4 -t orbit-sdk-ps4:0.9-fw1400 .
+docker build -f tools/Dockerfile.sdk.ps4 -t orbit-sdk-ps4:0.9-fw1404 .
 .venv/bin/python tools/bootstrap.py
 npm ci
 npm run build
@@ -32,7 +32,7 @@ The shortcut build produces `build/orbit-browser.pkg`, a real PS4 browser applic
 
 The result is `build/orbit_store.elf`. It carries `build/orbit_runtime.elf` (the runtime saved on the console), `build/orbit_starter.elf` (the small starter that payload managers run, from `launcher/starter.c`) and elfldr. Run `npm run build` before rebuilding the payload whenever the browser interface or catalogue changes.
 
-The SDK image (`tools/Dockerfile.sdk.ps4`) adds firmware 13.52 and 14.00 support, which upstream added after the last releases. It takes the SDK v0.9 release, rebuilds its startup code (`crt1.o`) from SDK commit `573b4a0`, and builds elfldr (GPL-3.0-or-later, [ps4-payload-dev/elfldr](https://github.com/ps4-payload-dev/elfldr)) from commit `a481740`, both in Ubuntu 24.04 with clang 18.1.3 as upstream CI does. Before that it rebuilds SDK v0.9's `crt1.o` and elfldr v0.7 from their release commits and stops unless they match the official files byte for byte. `tools/bootstrap.py` copies elfldr into `.deps/elfldr/elfldr.elf` and checks its SHA-256. The payload and the TV app package carry it unchanged; Orbit gives it to GoldHEN's payload loader when no ELF loader runs.
+The SDK image (`tools/Dockerfile.sdk.ps4`) adds firmware 13.52, 14.00, 14.02 and 14.04 support, which upstream added after the last releases. It takes the SDK v0.9 release, rebuilds its startup code (`crt1.o`) from SDK commit `ec404898`, and builds elfldr (GPL-3.0-or-later, [ps4-payload-dev/elfldr](https://github.com/ps4-payload-dev/elfldr)) from commit `7c06abbf`, both in Ubuntu 24.04 with clang 18.1.3 as upstream CI does. Before that it rebuilds SDK v0.9's `crt1.o` and elfldr v0.7 from their release commits and stops unless they match the official files byte for byte. `tools/bootstrap.py` copies elfldr into `.deps/elfldr/elfldr.elf` and checks its SHA-256. The payload and the TV app package carry it unchanged; Orbit gives it to GoldHEN's payload loader when no ELF loader runs.
 
 The source bundle includes the exact cJSON and CA files used for the published build. To reuse them, copy its `build-inputs/cjson/` and `build-inputs/cacert.pem` into `.deps/` before bootstrap.
 

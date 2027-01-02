@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -170,6 +171,170 @@ static bool orbit_answers_within(int ms) {
     }
 }
 
+static bool starter_probe_usb(const char *root, bool check_mnt, dev_t *dev_out) {
+    struct stat st, opened;
+    struct statvfs vfs;
+    if (!root || !*root) return false;
+    if (lstat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    if (statvfs(root, &vfs) != 0 || (vfs.f_flag & ST_RDONLY)) return false;
+    if (check_mnt) {
+        struct stat mnt;
+        if (stat("/mnt", &mnt) != 0 || st.st_dev == mnt.st_dev) return false;
+    }
+    int fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    bool ok = fstat(fd, &opened) == 0 && S_ISDIR(opened.st_mode) &&
+              opened.st_dev == st.st_dev && opened.st_ino == st.st_ino;
+    close(fd);
+    if (ok && dev_out) *dev_out = st.st_dev;
+    return ok;
+}
+
+static void starter_copy_to_usb(const char *src, const char *dst, dev_t dev) {
+    static unsigned char buf[16384];
+    int in = open(src, O_RDONLY | O_NOFOLLOW);
+    if (in < 0) return;
+    struct stat st;
+    if (fstat(in, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(in);
+        return;
+    }
+    if (st.st_size > 128 * 1024 && lseek(in, st.st_size - 128 * 1024, SEEK_SET) < 0) {
+        close(in);
+        return;
+    }
+    char tmp[320];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", dst) >= (int)sizeof tmp) {
+        close(in);
+        return;
+    }
+    unlink(tmp);
+    int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (out < 0) {
+        close(in);
+        return;
+    }
+    struct stat dst_st;
+    bool ok = fstat(out, &dst_st) == 0 && dst_st.st_dev == dev;
+    while (ok) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { ok = false; break; }
+        if (n == 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { ok = false; break; }
+            off += w;
+        }
+    }
+    close(in);
+    if (ok && fsync(out) != 0) ok = false;
+    if (close(out) != 0) ok = false;
+    if (!ok || rename(tmp, dst) != 0) unlink(tmp);
+}
+
+static void starter_export_error_usb(const char *reason) {
+    if (log_fd >= 0) {
+        (void)fsync(log_fd);
+        close(log_fd);
+        log_fd = -1;
+    }
+    char usb_root[256] = "";
+    dev_t usb_dev = 0;
+#ifdef ORBIT_STARTER_TEST
+    const char *test_usb = getenv("ORBIT_STARTER_USB_DIR");
+    if (!test_usb || !*test_usb || !starter_probe_usb(test_usb, false, &usb_dev))
+        return;
+    snprintf(usb_root, sizeof usb_root, "%s", test_usb);
+#else
+    bool found = false;
+    for (int i = 0; i < 8 && !found; i++) {
+        char candidate[32];
+        snprintf(candidate, sizeof candidate, "/mnt/usb%d", i);
+        if (starter_probe_usb(candidate, true, &usb_dev)) {
+            snprintf(usb_root, sizeof usb_root, "%s", candidate);
+            found = true;
+        }
+    }
+    if (!found) return;
+#endif
+    char folder[300];
+    if (snprintf(folder, sizeof folder, "%s/orbit-logs", usb_root) >= (int)sizeof folder) return;
+    if (mkdir(folder, 0755) != 0 && errno != EEXIST) return;
+    struct stat dir_st;
+    if (lstat(folder, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode) || dir_st.st_dev != usb_dev) return;
+
+    char dst[320];
+    if (snprintf(dst, sizeof dst, "%s/error-events.log", folder) < (int)sizeof dst) {
+        int fd = open(dst, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == usb_dev) {
+                char line[256];
+                int n = snprintf(line, sizeof line, "[starter] %s\n", reason ? reason : "error");
+                if (n > 0 && (size_t)n < sizeof line) {
+                    (void)write(fd, line, (size_t)n);
+                    (void)fsync(fd);
+                }
+            }
+            close(fd);
+        }
+    }
+    const char *log_path = LOG_PATH;
+    if (*log_path && snprintf(dst, sizeof dst, "%s/starter.log", folder) < (int)sizeof dst)
+        starter_copy_to_usb(log_path, dst, usb_dev);
+#ifndef ORBIT_STARTER_TEST
+    if (snprintf(dst, sizeof dst, "%s/startup-status.json", folder) < (int)sizeof dst)
+        starter_copy_to_usb("/data/orbit-store/startup-status.json", dst, usb_dev);
+    if (snprintf(dst, sizeof dst, "%s/native-startup.log", folder) < (int)sizeof dst) {
+        static const char *const tv_logs[] = {
+            "/mnt/sandbox/ORBP00001_000/download0/orbit-store/native-startup.log",
+            "/mnt/sandbox/download/ORBP00001/orbit-store/native-startup.log",
+            "/user/download/ORBP00001/orbit-store/native-startup.log",
+        };
+        for (size_t i = 0; i < sizeof tv_logs / sizeof tv_logs[0]; i++) {
+            if (readable(tv_logs[i])) {
+                starter_copy_to_usb(tv_logs[i], dst, usb_dev);
+                break;
+            }
+        }
+    }
+#endif
+}
+
+static int send_orbit_with_recovery(int loader, bool have_elfldr, bool *restarted_elfldr) {
+    if (loader >= 0 && loader_send_file(loader, SERVICE) == 0)
+        return 0;
+    if (!have_elfldr || *restarted_elfldr)
+        return -1;
+    *restarted_elfldr = true;
+    say("ELF loader stalled or disconnected; restarting elfldr via GoldHEN");
+    LoaderStartTrace rtrace;
+    int fresh = loader_restart_connect_traced(PORT_LOADER, PORT_GOLDHEN, ELFLDR, LOADER_WAIT_MS,
+                                              &rtrace);
+    if (rtrace.goldhen_errno >= 0)
+        say_try("GoldHEN payload loader (restart)", PORT_GOLDHEN, rtrace.goldhen_errno,
+                rtrace.goldhen_ms);
+    if (rtrace.elfldr_sent)
+        say("elfldr re-sent to GoldHEN");
+    if (rtrace.loader_errno >= 0)
+        say_try("ELF loader after restart", PORT_LOADER, rtrace.loader_errno, rtrace.loader_ms);
+    if (fresh < 0)
+        return -1;
+    if (loader_send_file(fresh, SERVICE) == 0)
+        return 0;
+    for (int retry = 0; retry < 3; retry++) {
+        struct timespec t = {.tv_nsec = 500000000L};
+        nanosleep(&t, NULL);
+        int fd = loader_connect_port(PORT_LOADER, 10);
+        if (fd >= 0 && loader_send_file(fd, SERVICE) == 0)
+            return 0;
+    }
+    return -1;
+}
+
 int main(void) {
     log_open();
     if (loader_port_answers(PORT_ORBIT)) {
@@ -179,6 +344,7 @@ int main(void) {
     }
     if (!readable(SERVICE)) {
         say("saved copy missing: %s", SERVICE);
+        starter_export_error_usb("saved-service-missing");
         notify("Orbit's saved copy is missing. Run orbit_store.elf again.");
         return 1;
     }
@@ -196,13 +362,16 @@ int main(void) {
         say_try("ELF loader after elfldr", PORT_LOADER, trace.loader_errno, trace.loader_ms);
     if (loader < 0) {
         say("gave up: no ELF loader");
+        starter_export_error_usb("no-elf-loader");
         notify("Orbit couldn't start: no ELF loader answers on port 9021, and GoldHEN's payload "
                "loader (9090) didn't start Orbit's elfldr. Check that GoldHEN's PayLoader Server is on "
                "(GoldHEN, Servers Settings), or start an ELF loader, then try again.");
         return 1;
     }
-    if (loader_send_file(loader, SERVICE)) {
+    bool restarted_elfldr = false;
+    if (send_orbit_with_recovery(loader, have_elfldr, &restarted_elfldr)) {
         say("sending Orbit failed part way");
+        starter_export_error_usb("send-orbit-failed");
         notify("The ELF loader stopped taking Orbit part way.");
         return 1;
     }
@@ -212,8 +381,10 @@ int main(void) {
             say("Orbit not answering; the ELF loader no longer answers either");
         } else {
             say("Orbit not answering; sending it once more");
-            if (loader_send_file(loader_connect_port(PORT_LOADER, 10), SERVICE)) {
+            if (send_orbit_with_recovery(loader_connect_port(PORT_LOADER, 10), have_elfldr,
+                                         &restarted_elfldr)) {
                 say("sending Orbit again failed part way");
+                starter_export_error_usb("resend-orbit-failed");
                 notify("The ELF loader stopped taking Orbit part way.");
                 return 1;
             }
@@ -221,6 +392,7 @@ int main(void) {
     }
     if (!orbit_answers_within(ORBIT_WAIT_MS)) {
         say("gave up: Orbit never answered on %d", PORT_ORBIT);
+        starter_export_error_usb("orbit-never-answered");
         notify("Orbit didn't start. Close other apps such as ezRemote, then start Orbit again.");
         return 1;
     }

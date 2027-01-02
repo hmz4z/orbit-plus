@@ -9,7 +9,7 @@
   },
   "applicationCategoryType": 0,
   "applicationDrmType": "free",
-  "appVersion": "01.34",
+  "appVersion": "01.35",
   "category": "gde",
   "attribute": 0,
   "attribute2": 0,
@@ -17,7 +17,7 @@
   "conceptId": "99177",
   "contentBadgeType": 1,
   "contentId": "UP9000-ORBP00001_00-ORBITPLUSTV00001",
-  "contentVersion": "00.003.000",
+  "contentVersion": "00.003.001",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [

@@ -86,10 +86,10 @@ version = (image / 'orbit/version.txt').read_text().strip()
 assert version == match.group(1), 'packaged service version differs from source'
 assert b'Orbit-Store/' + version.encode() + b'\0' in packaged.read_bytes(), \
     'payload version marker differs'
-# elfldr a481740 (v0.7 plus firmware 13.52 and 14.00), which the app sends to GoldHEN's PayLoader when no ELF loader answers.
+# elfldr 7c06abbf (v0.7 plus firmware 13.52, 14.00, 14.02 and 14.04), which the app sends to GoldHEN's PayLoader when no ELF loader answers.
 assert (image / 'orbit/elfldr.elf').is_file() and digest(image / 'orbit/elfldr.elf') == \
-    '068b82915e6f7721105898ad58bb1dadfbc7c40ce40accaee432441ee9b56e53', \
-    'pkg elfldr missing or not the pinned a481740 build'
+    '3a3b7afefe753c272e3c72b00e0a34dee44dd4bb071e3571946331e2a89945b2', \
+    'pkg elfldr missing or not the pinned 7c06abbf build'
 
 assert digest(image / 'eboot.bin') == digest(Path('build/eboot.bin')), \
     'pkg eboot.bin differs from the signed build output'

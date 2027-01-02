@@ -8,6 +8,7 @@
 #endif
 
 #include <atomic>
+#include <cerrno>
 #include <deque>
 #include <string>
 #include <cstdarg>
@@ -303,9 +304,108 @@ void quit()
     park();
 }
 
+void export_logs_to_usb(const char *reason)
+{
+    while (write_queued())
+    {
+    }
+    if (native_log)
+    {
+        ::flockfile(native_log);
+        std::fflush(native_log);
+        (void)::fsync(::fileno(native_log));
+        ::funlockfile(native_log);
+    }
+
+    struct stat mnt_st{};
+    const bool have_mnt = (::stat("/mnt", &mnt_st) == 0);
+    for (int i = 0; i < 8; ++i)
+    {
+        char usb_root[32];
+        std::snprintf(usb_root, sizeof(usb_root), "/mnt/usb%d", i);
+        struct stat st{};
+        if (::lstat(usb_root, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (have_mnt && st.st_dev == mnt_st.st_dev)
+            continue;
+
+        char dir[128];
+        std::snprintf(dir, sizeof(dir), "%s/orbit-logs", usb_root);
+        if (::mkdir(dir, 0755) != 0 && errno != EEXIST)
+            continue;
+
+        char ev_path[192];
+        std::snprintf(ev_path, sizeof(ev_path), "%s/error-events.log", dir);
+        const int efd = ::open(ev_path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+        if (efd >= 0)
+        {
+            char line[320];
+            const int n = std::snprintf(line, sizeof(line), "[tv_app] %s\n",
+                                        (reason && *reason) ? reason : "error");
+            if (n > 0)
+            {
+                (void)::write(efd, line, static_cast<std::size_t>(n));
+                (void)::fsync(efd);
+            }
+            ::close(efd);
+        }
+
+        const int in = ::open("/download0/orbit-store/native-startup.log", O_RDONLY | O_NOFOLLOW);
+        if (in >= 0)
+        {
+            char dst[192], tmp[200];
+            std::snprintf(dst, sizeof(dst), "%s/native-startup.log", dir);
+            std::snprintf(tmp, sizeof(tmp), "%s/native-startup.log.tmp", dir);
+            ::unlink(tmp);
+            const int out = ::open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+            if (out >= 0)
+            {
+                char buf[8192];
+                bool ok = true;
+                for (;;)
+                {
+                    const ssize_t n = ::read(in, buf, sizeof(buf));
+                    if (n < 0 && errno == EINTR)
+                        continue;
+                    if (n < 0)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    if (n == 0)
+                        break;
+                    ssize_t off = 0;
+                    while (off < n)
+                    {
+                        const ssize_t w = ::write(out, buf + off, static_cast<std::size_t>(n - off));
+                        if (w < 0 && errno == EINTR)
+                            continue;
+                        if (w <= 0)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        off += w;
+                    }
+                    if (!ok)
+                        break;
+                }
+                if (ok)
+                    (void)::fsync(out);
+                ::close(out);
+                if (!ok || ::rename(tmp, dst) != 0)
+                    ::unlink(tmp);
+            }
+            ::close(in);
+        }
+        return;
+    }
+}
+
 void startup_failure(const char *reason)
 {
     log("[ORBIT] startup failed: %s", reason);
+    export_logs_to_usb(reason);
     hide_splash_screen();
     if (sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_COMMON_DIALOG) == 0 &&
         sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG) == 0)

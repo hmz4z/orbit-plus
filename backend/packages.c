@@ -1046,6 +1046,9 @@ static void poll(cJSON *r, cJSON *p) {
             }
         }
         pthread_mutex_unlock(&lock);
+        if (!strcmp(state, "error"))
+            (void)diagnostics_usb_export_error("package-install", "install-failed",
+                                               rc ? rc : (int)progress.error, false);
         if (should_notify && notify_title[0])
             notify_install(notify_title, !strcmp(state, "installed"), cleanup);
     }

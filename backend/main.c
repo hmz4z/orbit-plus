@@ -125,6 +125,7 @@ static bool installer_handoff(const unsigned char *runtime, size_t size) {
     char actual_hex[65];
     if (!installer_runtime_valid(runtime, size, actual_hex, sizeof actual_hex)) {
         orbit_trace("installer: embedded runtime SHA-256 mismatch (got %s)", actual_hex);
+        (void)diagnostics_usb_export_error("installer", "runtime-sha256-mismatch", -1, true);
         notify_console("Orbit Plus's installer copy was corrupted in memory.\nTry starting Orbit again.");
         close(lock);
         close(dir);
@@ -155,7 +156,10 @@ bool orbit_is_stopping(void) {
 }
 int main(int argc, char **argv) {
 #ifndef ORBIT_DESKTOP
-    if (ps4_modules_initialize()) return 1;
+    if (ps4_modules_initialize()) {
+        (void)diagnostics_usb_export_error("startup", "ps4-modules-init", -1, true);
+        return 1;
+    }
 #endif
 #ifdef ORBIT_DIAGNOSTIC_LOCKS
     orbit_watch_start();
@@ -204,6 +208,7 @@ int main(int argc, char **argv) {
     if (installer_handoff(runtime, runtime_size)) return 0;
     if (orbit.port < 1024 || orbit.port > 65535 || catalog_init()) {
         fputs("Invalid configuration/catalogue.\n", stderr);
+        (void)diagnostics_usb_export_error("startup", "catalog-init", -1, true);
         return 1;
     }
 #ifdef ORBIT_TEST
@@ -326,16 +331,19 @@ int main(int argc, char **argv) {
 #endif
     if (mkdir(orbit.state_dir, 0700) != 0 && access(orbit.state_dir, F_OK) != 0) {
         perror("state directory");
+        (void)diagnostics_usb_export_error("startup", "state-dir-mkdir", errno, true);
         return 1;
     }
     orbit.state_fd = open(orbit.state_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (orbit.state_fd < 0) {
         perror("state directory");
+        (void)diagnostics_usb_export_error("startup", "state-dir-open", errno, true);
         return 1;
     }
     int lock = openat(orbit.state_fd, "instance.lock", O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
     if (lock < 0) {
         perror("Orbit state lock");
+        (void)diagnostics_usb_export_error("startup", "instance-lock-open", errno, true);
         return 1;
     }
     int busy = flock(lock, LOCK_EX | LOCK_NB), lock_error = errno;
@@ -373,6 +381,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fputs("Orbit state cannot be locked.\n", stderr);
+        (void)diagnostics_usb_export_error("startup", "instance-lock-failed", error, true);
         return 1;
     }
     diagnostics_begin();

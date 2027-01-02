@@ -24,6 +24,8 @@ Orbit Plus builds on the original Orbit architecture:
 - **Multi-link paste & mixed-batch handling:** Paste multiple links separated by newlines in one go; archives (`.zip` / `.7z` / `.rar`) mixed into a direct-install batch automatically queue as download-and-install instead of blocking the batch.
 - **Duplicate-stream guard & live mirror switching:** Prevents accidentally registering duplicate BGFT tasks for the same package and lets you swap mirrors via **Replace link** mid-download without starting over.
 - **Clean, self-contained distribution:** Ships with **zero bundled catalogs, zero built-in third-party sources, and zero copyrighted content** — plus automated GitHub Actions builds and one-click in-app updates via GitHub Releases.
+- **Firmware 13.52 / 14.00 / 14.02 / 14.04 support:** Payloads and bundled `elfldr` are built from pinned, byte-verified upstream commits (`ps4-payload-dev/sdk` `ec404898` and `ps4-payload-dev/elfldr` `7c06abbf`).
+- **Automatic USB error log export:** Whenever a startup, transfer, package-install, API, starter, or TV-app error occurs while a writable USB drive is inserted (`/mnt/usb0`–`/mnt/usb7`), sanitized diagnostics and logs (`error-events.log`, `error-report-latest.json`, `service-trace.log`, `starter.log`, `native-startup.log`) are written automatically to `<USB>/orbit-logs/`.
 
 ---
 
@@ -53,7 +55,7 @@ The entire build pipeline uses open-source community toolchains (`ps4-payload-sd
 
 ```bash
 # 1. Build PS4 SDK, payload, and app Docker images
-docker build -f tools/Dockerfile.sdk.ps4 -t orbit-sdk-ps4:0.9-fw1400 .
+docker build -f tools/Dockerfile.sdk.ps4 -t orbit-sdk-ps4:0.9-fw1404 .
 docker build -f Dockerfile -t orbit-build-ps4:0.2 .
 docker build -f app/Dockerfile -t orbit-app-build:0.2 app
 

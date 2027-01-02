@@ -112,6 +112,7 @@ int main()
     if (!sys::initialize_platform())
     {
         sys::log("[ORBIT] required system module unavailable; inspect native-startup.log");
+        sys::export_logs_to_usb("required system module unavailable");
         sys::park();
     }
 #endif
@@ -449,6 +450,7 @@ int main()
             sys::log("[ORBIT] fatal: swap failed frame=%llu error=%s",
                      static_cast<unsigned long long>(frames),
                      ps4::egl_error_name(display.last_error()));
+            sys::export_logs_to_usb("display swap failed");
             sys::park();
         }
         if (++frames == 1)

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -137,29 +138,63 @@ void diagnostics_event_result_locked(const char *phase, const Job *j, int result
 #if !defined(ORBIT_DESKTOP)
 #include <ps4/klog.h>
 #endif
+
+#define TRACE_RING_LIMIT 256
+#define TRACE_LINE_CAP 240
+static char trace_ring[TRACE_RING_LIMIT][TRACE_LINE_CAP];
+static size_t trace_ring_count, trace_ring_next;
+static pthread_mutex_t trace_ring_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void format_utc_stamp(time_t when, char out[32]) {
+    int64_t unix_sec = (int64_t)when;
+    int64_t days = unix_sec >= 0 ? unix_sec / 86400LL : (unix_sec - 86399LL) / 86400LL;
+    int64_t rem = unix_sec - days * 86400LL;
+    if (rem < 0) rem = 0;
+    int hour = (int)(rem / 3600LL);
+    int min = (int)((rem % 3600LL) / 60LL);
+    int sec = (int)(rem % 60LL);
+    int64_t z = days + 719468LL;
+    int64_t era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+    int64_t doe = z - era * 146097LL;
+    int64_t yoe = (doe - doe / 1460LL + doe / 36524LL - doe / 146096LL) / 365LL;
+    int64_t doy = doe - (365LL * yoe + yoe / 4LL - yoe / 100LL);
+    int64_t mp = (5LL * doy + 2LL) / 153LL;
+    int64_t day = doy - (153LL * mp + 2LL) / 5LL + 1LL;
+    int64_t month = mp < 10LL ? mp + 3LL : mp - 9LL;
+    int64_t year = yoe + era * 400LL + (month <= 2LL ? 1LL : 0LL);
+    snprintf(out, 32, "%04lld-%02lld-%02lld %02d:%02d:%02d UTC",
+             (long long)year, (long long)month, (long long)day, hour, min, sec);
+}
+
+static void trace_ring_push(const char *msg) {
+    char stamp[32];
+    format_utc_stamp(time(NULL), stamp);
+    pthread_mutex_lock(&trace_ring_lock);
+    snprintf(trace_ring[trace_ring_next], TRACE_LINE_CAP, "[%s] [ORBIT-SVC] %s", stamp, msg);
+    trace_ring_next = (trace_ring_next + 1) % TRACE_RING_LIMIT;
+    if (trace_ring_count < TRACE_RING_LIMIT) trace_ring_count++;
+    pthread_mutex_unlock(&trace_ring_lock);
+}
+
 void orbit_trace(const char *format, ...) {
+    char line[200];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof line, format, args);
+    va_end(args);
+    trace_ring_push(line);
 #if defined(ORBIT_DESKTOP)
 #ifdef ORBIT_TEST
     /* Host tests read the same lines from a file (ORBIT_TEST_TRACE). */
     const char *path = getenv("ORBIT_TEST_TRACE");
     FILE *f = path && *path ? fopen(path, "a") : NULL;
     if (f) {
-        va_list args;
-        va_start(args, format);
-        vfprintf(f, format, args);
-        va_end(args);
+        fputs(line, f);
         fputc('\n', f);
         fclose(f);
     }
-#else
-    (void)format;
 #endif
 #else
-    char line[200];
-    va_list args;
-    va_start(args, format);
-    vsnprintf(line, sizeof line, format, args);
-    va_end(args);
     klog_printf("[ORBIT-SVC] %s\n", line);
 #endif
 }
@@ -171,6 +206,8 @@ void diagnostics_stage(const char *phase, const char *status, int result) {
     e->result = result;
     trace_write(e);
     pthread_mutex_unlock(&orbit.mutex);
+    if (status && !strcmp(status, "error"))
+        (void)diagnostics_usb_export_error(phase, "stage-error", result, false);
 }
 static cJSON *event_json(const Event *e) {
     cJSON *o = cJSON_CreateObject();
@@ -354,6 +391,317 @@ int diagnostics_export(const cJSON *input, cJSON **result, char *error, size_t c
     cJSON_AddStringToObject(*result, "storageId", drive->id);
     cJSON_AddStringToObject(*result, "label", drive->label);
     return 0;
+}
+
+/* Automatic USB error log export: writes sanitized diagnostics + trace/startup logs
+ * to /mnt/usb<N>/orbit-logs/ if a writable USB drive is inserted. Never writes to
+ * internal storage and never exports game titles, download links, paths or tokens. */
+#define USB_EXPORT_DIR_NAME "orbit-logs"
+#define USB_EXPORT_MAX_COPY (128 * 1024)
+#define USB_EVENTS_MAX_BYTES (256 * 1024)
+#define USB_EXPORT_DEBOUNCE_SEC 5
+
+static pthread_mutex_t usb_export_lock = PTHREAD_MUTEX_INITIALIZER;
+static char usb_last_trigger[48];
+static char usb_last_detail[48];
+static int usb_last_code;
+static time_t usb_last_mono;
+
+static void sanitize_token(const char *src, char *dst, size_t cap, const char *fallback) {
+    if (!cap) return;
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] && j + 1 < cap; i++) {
+            unsigned char c = (unsigned char)src[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ' ')
+                dst[j++] = (char)c;
+        }
+    }
+    dst[j] = 0;
+    if (!j && fallback) copy_text(dst, cap, fallback);
+}
+
+static int usb_write_all(int fd, const unsigned char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static bool usb_probe_mount(const char *root, bool check_mnt, dev_t *dev_out) {
+    struct stat st, opened;
+    struct statvfs vfs;
+    if (!root || !*root) return false;
+    if (lstat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    if (statvfs(root, &vfs) != 0 || (vfs.f_flag & ST_RDONLY)) return false;
+    if (check_mnt) {
+        struct stat mnt;
+        if (stat("/mnt", &mnt) != 0 || st.st_dev == mnt.st_dev) return false;
+    }
+    int fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    bool ok = fstat(fd, &opened) == 0 && S_ISDIR(opened.st_mode) &&
+              opened.st_dev == st.st_dev && opened.st_ino == st.st_ino;
+    close(fd);
+    if (ok && dev_out) *dev_out = st.st_dev;
+    return ok;
+}
+
+static bool usb_find_inserted(char *out, size_t cap, dev_t *dev_out) {
+#ifdef ORBIT_DESKTOP
+    const char *dir = getenv("ORBIT_TEST_USB_DIR");
+    if (dir && *dir && usb_probe_mount(dir, false, dev_out)) {
+        copy_text(out, cap, dir);
+        return true;
+    }
+    return false;
+#else
+    for (int i = 0; i < 8; i++) {
+        char candidate[32];
+        snprintf(candidate, sizeof candidate, "/mnt/usb%d", i);
+        if (usb_probe_mount(candidate, true, dev_out)) {
+            copy_text(out, cap, candidate);
+            return true;
+        }
+    }
+    return false;
+#endif
+}
+
+static int usb_write_atomic(const char *dst_path, dev_t expected_dev, const char *data, size_t len) {
+    char tmp_path[768];
+    if (snprintf(tmp_path, sizeof tmp_path, "%s.tmp", dst_path) >= (int)sizeof tmp_path) return -1;
+    unlink(tmp_path);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_dev != expected_dev) {
+        close(fd);
+        unlink(tmp_path);
+        return -1;
+    }
+    int rc = usb_write_all(fd, (const unsigned char *)data, len);
+    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    if (close(fd) != 0) rc = -1;
+    if (rc != 0 || rename(tmp_path, dst_path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}
+
+static int usb_copy_tail(const char *src_path, const char *dst_path, dev_t expected_dev, size_t max_bytes) {
+    int in = open(src_path, O_RDONLY | O_NOFOLLOW);
+    if (in < 0) return -1;
+    struct stat st;
+    if (fstat(in, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(in);
+        return -1;
+    }
+    off_t skip = 0;
+    if ((size_t)st.st_size > max_bytes) {
+        skip = st.st_size - (off_t)max_bytes;
+        if (lseek(in, skip, SEEK_SET) < 0) {
+            close(in);
+            return -1;
+        }
+    }
+    char tmp_path[768];
+    if (snprintf(tmp_path, sizeof tmp_path, "%s.tmp", dst_path) >= (int)sizeof tmp_path) {
+        close(in);
+        return -1;
+    }
+    unlink(tmp_path);
+    int out = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (out < 0) {
+        close(in);
+        return -1;
+    }
+    struct stat dst_st;
+    if (fstat(out, &dst_st) != 0 || dst_st.st_dev != expected_dev) {
+        close(out);
+        unlink(tmp_path);
+        close(in);
+        return -1;
+    }
+    unsigned char buf[16384];
+    int rc = 0;
+    if (skip > 0) {
+        const char *hdr = "[truncated to latest log tail]\n";
+        rc = usb_write_all(out, (const unsigned char *)hdr, strlen(hdr));
+    }
+    while (rc == 0) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { rc = -1; break; }
+        if (n == 0) break;
+        rc = usb_write_all(out, buf, (size_t)n);
+    }
+    close(in);
+    if (rc == 0 && fsync(out) != 0) rc = -1;
+    if (close(out) != 0) rc = -1;
+    if (rc != 0 || rename(tmp_path, dst_path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}
+
+static int usb_write_trace_ring(const char *dst_path, dev_t expected_dev) {
+    char *buf = malloc(TRACE_RING_LIMIT * (TRACE_LINE_CAP + 2));
+    if (!buf) return -1;
+    size_t used = 0;
+    pthread_mutex_lock(&trace_ring_lock);
+    for (size_t i = 0; i < trace_ring_count; i++) {
+        const char *line = trace_ring[(trace_ring_next + TRACE_RING_LIMIT - trace_ring_count + i) % TRACE_RING_LIMIT];
+        size_t n = strlen(line);
+        memcpy(buf + used, line, n);
+        used += n;
+        buf[used++] = '\n';
+    }
+    pthread_mutex_unlock(&trace_ring_lock);
+    int rc = used ? usb_write_atomic(dst_path, expected_dev, buf, used) : -1;
+    free(buf);
+    return rc;
+}
+
+bool diagnostics_usb_export_error(const char *trigger, const char *detail, int code, bool force) {
+    struct timespec mono = {0};
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+
+    char clean_trigger[48], clean_detail[48];
+    sanitize_token(trigger, clean_trigger, sizeof clean_trigger, "service");
+    sanitize_token(detail, clean_detail, sizeof clean_detail, "error");
+
+    pthread_mutex_lock(&usb_export_lock);
+    if (!force && usb_last_mono > 0 && mono.tv_sec >= usb_last_mono &&
+        mono.tv_sec - usb_last_mono < USB_EXPORT_DEBOUNCE_SEC &&
+        code == usb_last_code &&
+        !strcmp(usb_last_trigger, clean_trigger) &&
+        !strcmp(usb_last_detail, clean_detail)) {
+        pthread_mutex_unlock(&usb_export_lock);
+        return false;
+    }
+
+    char usb_root[512] = "";
+    dev_t usb_dev = 0;
+    if (!usb_find_inserted(usb_root, sizeof usb_root, &usb_dev)) {
+        pthread_mutex_unlock(&usb_export_lock);
+        return false;
+    }
+
+    char folder[640];
+    if (snprintf(folder, sizeof folder, "%s/%s", usb_root, USB_EXPORT_DIR_NAME) >= (int)sizeof folder) {
+        pthread_mutex_unlock(&usb_export_lock);
+        return false;
+    }
+    if (mkdir(folder, 0755) != 0 && errno != EEXIST) {
+        pthread_mutex_unlock(&usb_export_lock);
+        return false;
+    }
+    struct stat dir_st;
+    if (lstat(folder, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode) || dir_st.st_dev != usb_dev) {
+        pthread_mutex_unlock(&usb_export_lock);
+        return false;
+    }
+
+    bool exported = false;
+    char dst[768], src[768];
+    char stamp[32];
+    format_utc_stamp(time(NULL), stamp);
+
+    /* 1. Append sanitized event line to error-events.log */
+    if (snprintf(dst, sizeof dst, "%s/error-events.log", folder) < (int)sizeof dst) {
+        struct stat st;
+        int flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW;
+        bool safe = true;
+        if (lstat(dst, &st) == 0) {
+            if (!S_ISREG(st.st_mode) || st.st_dev != usb_dev) safe = false;
+            else if (st.st_size > USB_EVENTS_MAX_BYTES) flags |= O_TRUNC;
+        }
+        if (safe) {
+            int fd = open(dst, flags, 0644);
+            if (fd >= 0) {
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == usb_dev) {
+                    char fw[16] = "unknown";
+                    if (orbit.firmware) snprintf(fw, sizeof fw, "0x%08x", orbit.firmware);
+                    char line[320];
+                    int n = snprintf(line, sizeof line,
+                                     "[%s] v%s fw=%s trigger=%s detail=%s code=%d\n",
+                                     stamp, ORBIT_VERSION, fw, clean_trigger, clean_detail, code);
+                    if (n > 0 && (size_t)n < sizeof line &&
+                        usb_write_all(fd, (const unsigned char *)line, (size_t)n) == 0) {
+                        (void)fsync(fd);
+                        exported = true;
+                    }
+                }
+                close(fd);
+            }
+        }
+    }
+
+    /* 2. Write latest sanitized JSON diagnostic report */
+    if (snprintf(dst, sizeof dst, "%s/error-report-latest.json", folder) < (int)sizeof dst) {
+        cJSON *report = cJSON_CreateObject();
+        cJSON_AddStringToObject(report, "report", "orbit-error-usb-export");
+        cJSON *excluded = cJSON_AddArrayToObject(report, "excludes");
+        static const char *const never[] = {"game titles", "download links", "file paths", "passwords", "tokens"};
+        for (size_t i = 0; i < sizeof never / sizeof *never; i++)
+            cJSON_AddItemToArray(excluded, cJSON_CreateString(never[i]));
+        cJSON_AddStringToObject(report, "trigger", clean_trigger);
+        cJSON_AddStringToObject(report, "detail", clean_detail);
+        cJSON_AddNumberToObject(report, "code", code);
+        cJSON_AddStringToObject(report, "exportedAt", stamp);
+        cJSON *previous = previous_start();
+        if (previous) cJSON_AddItemToObject(report, "previousStart", previous);
+        cJSON_AddItemToObject(report, "service", diagnostics_snapshot());
+        char *text = cJSON_Print(report);
+        cJSON_Delete(report);
+        if (text) {
+            if (usb_write_atomic(dst, usb_dev, text, strlen(text)) == 0) exported = true;
+            free(text);
+        }
+    }
+
+    /* 3. Dump recent in-memory orbit_trace lines */
+    if (snprintf(dst, sizeof dst, "%s/service-trace.log", folder) < (int)sizeof dst) {
+        if (usb_write_trace_ring(dst, usb_dev) == 0) exported = true;
+    }
+
+    /* 4. Copy starter.log and native-startup.log if present */
+    if (orbit.state_dir[0] &&
+        snprintf(src, sizeof src, "%s/starter.log", orbit.state_dir) < (int)sizeof src &&
+        snprintf(dst, sizeof dst, "%s/starter.log", folder) < (int)sizeof dst) {
+        if (usb_copy_tail(src, dst, usb_dev, 64 * 1024) == 0) exported = true;
+    }
+    if (snprintf(dst, sizeof dst, "%s/native-startup.log", folder) < (int)sizeof dst) {
+        static const char *const tv_log_fmts[] = {
+            "%s/mnt/sandbox/ORBP00001_000/download0/orbit-store/native-startup.log",
+            "%s/mnt/sandbox/download/ORBP00001/orbit-store/native-startup.log",
+            "%s/user/download/ORBP00001/orbit-store/native-startup.log",
+        };
+        for (size_t i = 0; i < sizeof tv_log_fmts / sizeof tv_log_fmts[0]; i++) {
+            if (snprintf(src, sizeof src, tv_log_fmts[i], orbit.system_root) < (int)sizeof src &&
+                usb_copy_tail(src, dst, usb_dev, USB_EXPORT_MAX_COPY) == 0) {
+                exported = true;
+                break;
+            }
+        }
+    }
+
+    if (exported) {
+        usb_last_mono = mono.tv_sec;
+        copy_text(usb_last_trigger, sizeof usb_last_trigger, clean_trigger);
+        copy_text(usb_last_detail, sizeof usb_last_detail, clean_detail);
+        usb_last_code = code;
+    }
+    pthread_mutex_unlock(&usb_export_lock);
+    return exported;
 }
 
 #ifdef ORBIT_DIAGNOSTIC_LOCKS

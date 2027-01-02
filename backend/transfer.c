@@ -2148,6 +2148,9 @@ finish:
 
     packages_release_stream();
     orbit_wake_downloads();
+    if (!fell_back && notify_err)
+        (void)diagnostics_usb_export_error("stream-install", "job-error",
+                                           upstream_curl ? upstream_curl : (int)upstream_http, false);
     if (!fell_back && (notify_done || notify_err))
         notify_install(display_title, notify_done, 0);
 }
@@ -2671,8 +2674,12 @@ finish:
     if ((done || !strcmp(j->status, "error")) &&
         notify_wanted_locked(done ? NOTIFY_DOWNLOAD_FINISHED : NOTIFY_DOWNLOAD_FAILED))
         release_download_title(&j->release, notice, sizeof notice);
+    bool job_errored = !strcmp(j->status, "error");
     pthread_cond_broadcast(&orbit.changed);
     pthread_mutex_unlock(&orbit.mutex);
+    if (job_errored)
+        (void)diagnostics_usb_export_error("transfer", "job-error",
+                                           rc ? (int)rc : (int)t.status, false);
     if (*notice) notify_download(notice, done);
     orbit_trace("transfer end: done");
     if (dir >= 0)
@@ -2720,6 +2727,7 @@ static void run_with_short_retries(Job *j) {
             state_save_locked();
             pthread_cond_broadcast(&orbit.changed);
             pthread_mutex_unlock(&orbit.mutex);
+            (void)diagnostics_usb_export_error("transfer", "retries-exhausted", (int)j->attempts, false);
             break;
         }
         unsigned reserved = 0;
@@ -2876,6 +2884,7 @@ void *download_worker(void *unused) {
                 copy_text(next->status, sizeof next->status, "error");
                 copy_text(next->error, sizeof next->error, "Could not persist the download start.");
                 pthread_mutex_unlock(&orbit.mutex);
+                (void)diagnostics_usb_export_error("transfer", "state-save-failed", -1, false);
                 for (size_t i = 0; i < notice_count; i++) notify_download(notices[i], false);
                 continue;
             }

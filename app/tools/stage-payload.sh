@@ -32,9 +32,9 @@ mkdir -p "$stage/orbit"
 cp "$payload" "$stage/orbit/orbit_store.elf"
 printf '%s\n' "$version" > "$stage/orbit/version.txt"
 elfldr=${ORBIT_ELFLDR:-$(dirname "$payload")/../.deps/elfldr/elfldr.elf}
-elfldr_sha256=068b82915e6f7721105898ad58bb1dadfbc7c40ce40accaee432441ee9b56e53
+elfldr_sha256=3a3b7afefe753c272e3c72b00e0a34dee44dd4bb071e3571946331e2a89945b2
 if [[ ! -f $elfldr ]] || [[ $(sha256sum "$elfldr" | cut -d' ' -f1) != "$elfldr_sha256" ]]; then
-    printf 'elfldr a481740 not found or changed: %s (run tools/bootstrap.py in the repository root)\n' "$elfldr" >&2
+    printf 'elfldr 7c06abbf not found or changed: %s (run tools/bootstrap.py in the repository root)\n' "$elfldr" >&2
     exit 1
 fi
 cp "$elfldr" "$stage/orbit/elfldr.elf"

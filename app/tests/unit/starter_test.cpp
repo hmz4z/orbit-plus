@@ -15,10 +15,11 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <vector>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace orbit
 {
@@ -279,6 +280,37 @@ TEST(Starter, DoesNotUseGoldhenAfterAnAcceptedTransferBreaks)
     starter::LoaderStarter start(where, 9021);
     EXPECT_EQ(start.start().outcome, Outcome::failed);
     EXPECT_TRUE(broken.contacted); EXPECT_FALSE(goldhen.contacted);
+}
+
+TEST(Starter, RestartsWedgedElfldrThroughGoldhenWhenTransferBreaks)
+{
+    TempDir dir;
+    auto where = dir.locations();
+    where.saved_elfldr = dir.path + "/elfldr.elf";
+    where.bundled_elfldr = dir.path + "/missing-bundled-elfldr.elf";
+    const auto orbit = elf_bytes(4 * 1024 * 1024, 'o');
+    const auto elfldr = elf_bytes(4096, 'e');
+    write(where.bundled_elf, orbit);
+    write(where.saved_elfldr, elfldr);
+
+    // First connection resets like a wedged elfldr; once GoldHEN receives elfldr, a fresh
+    // listener takes over the same port and accepts the full Orbit payload.
+    const std::uint16_t elf_port = closed_port();
+    Loader goldhen;
+    std::unique_ptr<Loader> broken(new Loader(elf_port, true));
+    ASSERT_EQ(broken->port, elf_port);
+
+    starter::LoaderStarter start(where, elf_port, {}, goldhen.port, 2000);
+    starter::Result result;
+    Thread runner;
+    runner.start([&] { result = start.start(); });
+    EXPECT_EQ(goldhen.take(), elfldr);
+    broken.reset();
+    Loader recovered(elf_port);
+    ASSERT_EQ(recovered.port, elf_port);
+    runner.join();
+    EXPECT_EQ(result.outcome, Outcome::sent) << result.detail;
+    EXPECT_EQ(recovered.take(), orbit);
 }
 
 TEST(Starter, ReportsTheServiceInItsPackage)

@@ -42,7 +42,7 @@ the ZIP contains those inputs and their checksum list.
 revisions where applicable, URLs, SHA-256 hashes and input kinds. It includes:
 
 - PS4 payload SDK v0.9 source and its binary build input, and the SDK source at
-  `573b4a0` (v0.9 plus firmware 13.52 and 14.00) whose startup code replaces
+  `ec404898` (v0.9 plus firmware 13.52, 14.00, 14.02 and 14.04) whose startup code replaces
   v0.9's `crt1.o`.
 - The original OpenOrbis v0.5.4 packaging input, actual header/linker sources at
   `6929baf`, recovered LLVM v1.2 binaries and full source at `83e2569`, and musl
@@ -54,7 +54,7 @@ revisions where applicable, URLs, SHA-256 hashes and input kinds. It includes:
   that recipe.
 - libmicrohttpd, curl, OpenSSL, SQLite, 7-Zip, UnRAR, libarchive, XZ/liblzma,
   bzip2, zlib and libwebp source archives used by the build recipes.
-- elfldr source at `a481740` (v0.7 plus firmware 13.52 and 14.00), which
+- elfldr source at `7c06abbf` (v0.7 plus firmware 13.52, 14.00, 14.02 and 14.04), which
   `tools/Dockerfile.sdk.ps4` builds unmodified for the payload and the TV app
   package, and its source at the v0.7 tag (`b3ee497`). The image builds both the
   way upstream CI does and first checks that v0.7 and SDK v0.9's `crt1.o` come

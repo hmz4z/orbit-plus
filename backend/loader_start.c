@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -106,8 +107,29 @@ static int send_all(int fd, const unsigned char *data, size_t size) {
 static int finish(int fd, int rc) {
     if (!rc) {
         shutdown(fd, SHUT_WR);
+        char reply[256];
+        size_t reply_len = 0;
         char ignored[256];
-        while (recv(fd, ignored, sizeof ignored, 0) > 0) {
+        for (;;) {
+            ssize_t n = recv(fd, ignored, sizeof ignored, 0);
+            if (n > 0) {
+                size_t space = sizeof reply - 1 - reply_len;
+                size_t take = (size_t)n < space ? (size_t)n : space;
+                if (take > 0) {
+                    memcpy(reply + reply_len, ignored, take);
+                    reply_len += take;
+                }
+                continue;
+            }
+            if (n < 0 && errno == EINTR)
+                continue;
+            break;
+        }
+        reply[reply_len] = '\0';
+        if (strstr(reply, "[elfldr.elf] Error") != NULL ||
+            strstr(reply, "[elfldr.elf] Unknown payload") != NULL) {
+            errno = EIO;
+            rc = -1;
         }
     }
     close(fd);
@@ -161,29 +183,8 @@ int loader_send_file(int fd, const char *path) {
     return finish(fd, rc);
 }
 
-int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
-                                LoaderStartTrace *trace) {
-    LoaderStartTrace ignored;
-    if (!trace)
-        trace = &ignored;
-    *trace = (LoaderStartTrace){.first_errno = -1, .goldhen_errno = -1, .loader_errno = -1};
-    struct timespec step;
-    /* The ELF loader itself. Only a plain refusal (nothing listens) leads to GoldHEN;
-     * other errors are retried, as the network may still be starting at boot. */
-    clock_gettime(CLOCK_MONOTONIC, &step);
-    int fd;
-    for (;;) {
-        fd = loader_connect_port(port, 10);
-        trace->first_errno = fd >= 0 ? 0 : errno;
-        trace->first_ms = (int)elapsed_ms(&step);
-        if (fd >= 0 || errno == ECONNREFUSED || errno == EINVAL || trace->first_ms >= wait_ms)
-            break;
-        pause_ms(500);
-    }
-    if (fd >= 0 || trace->first_errno != ECONNREFUSED || goldhen_port <= 0 || !elfldr_path) {
-        errno = fd >= 0 ? 0 : trace->first_errno;
-        return fd;
-    }
+static int send_elfldr_and_wait(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
+                                bool restarting, LoaderStartTrace *trace) {
     /* Read elfldr before touching GoldHEN's loader: never connect there without a file. */
     off_t size = 0;
     int file = open_regular(elfldr_path, &size);
@@ -191,6 +192,7 @@ int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_p
         errno = ENOENT;
         return -1;
     }
+    struct timespec step;
     clock_gettime(CLOCK_MONOTONIC, &step);
     int goldhen;
     for (;;) {
@@ -214,7 +216,13 @@ int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_p
         return -1;
     }
     trace->elfldr_sent = true;
+    /* Let a fresh or restarting elfldr SIGKILL any wedged copy, sleep(1) and settle into accept(). */
+    int settle_ms = restarting ? (wait_ms >= 10000 ? 2500 : wait_ms / 4)
+                               : (wait_ms >= 10000 ? 1500 : 0);
+    if (settle_ms > 0)
+        pause_ms(settle_ms);
     clock_gettime(CLOCK_MONOTONIC, &step);
+    int fd;
     for (;;) {
         fd = loader_connect_port(port, 10);
         trace->loader_errno = fd >= 0 ? 0 : errno;
@@ -225,6 +233,45 @@ int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_p
     }
     errno = fd >= 0 ? 0 : trace->loader_errno;
     return fd;
+}
+
+int loader_start_connect_traced(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
+                                LoaderStartTrace *trace) {
+    LoaderStartTrace ignored;
+    if (!trace)
+        trace = &ignored;
+    *trace = (LoaderStartTrace){.first_errno = -1, .goldhen_errno = -1, .loader_errno = -1};
+    struct timespec step;
+    /* The ELF loader itself. Only a plain refusal (nothing listens) leads to GoldHEN;
+     * other errors are retried, as the network may still be starting at boot. */
+    clock_gettime(CLOCK_MONOTONIC, &step);
+    int fd;
+    for (;;) {
+        fd = loader_connect_port(port, 10);
+        trace->first_errno = fd >= 0 ? 0 : errno;
+        trace->first_ms = (int)elapsed_ms(&step);
+        if (fd >= 0 || errno == ECONNREFUSED || errno == EINVAL || trace->first_ms >= wait_ms)
+            break;
+        pause_ms(500);
+    }
+    if (fd >= 0 || trace->first_errno != ECONNREFUSED || goldhen_port <= 0 || !elfldr_path) {
+        errno = fd >= 0 ? 0 : trace->first_errno;
+        return fd;
+    }
+    return send_elfldr_and_wait(port, goldhen_port, elfldr_path, wait_ms, false, trace);
+}
+
+int loader_restart_connect_traced(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
+                                  LoaderStartTrace *trace) {
+    LoaderStartTrace ignored;
+    if (!trace)
+        trace = &ignored;
+    *trace = (LoaderStartTrace){.first_errno = -1, .goldhen_errno = -1, .loader_errno = -1};
+    if (goldhen_port <= 0 || !elfldr_path) {
+        errno = EINVAL;
+        return -1;
+    }
+    return send_elfldr_and_wait(port, goldhen_port, elfldr_path, wait_ms, true, trace);
 }
 
 int loader_start_connect(int port, int goldhen_port, const char *elfldr_path, int wait_ms,
