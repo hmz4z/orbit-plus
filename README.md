@@ -49,6 +49,19 @@ Orbit Plus ships completely empty by default. You control everything you browse 
 
 ---
 
+## Troubleshooting & USB Error Logs
+
+If any error occurs during startup, ELF loading, downloads/transfers, package installation, or API calls while a writable USB drive is plugged into your PS4 (`/mnt/usb0`–`/mnt/usb7`), **Orbit Plus automatically saves diagnostic logs directly to `<USB>/orbit-logs/`**:
+
+- `error-events.log` — timestamped error entries (app version, PS4 firmware, trigger, detail, and status code)
+- `error-report-latest.json` — sanitized diagnostic snapshot (never includes game titles, download URLs, file paths, passwords, or tokens)
+- `service-trace.log` — recent in-memory service trace log
+- `starter.log` & `native-startup.log` — boot starter and TV-app startup logs
+
+To capture logs for troubleshooting or a bug report, keep a USB drive inserted while reproducing the issue and grab `<USB>/orbit-logs/` on your PC.
+
+---
+
 ## Building from Source
 
 The entire build pipeline uses open-source community toolchains (`ps4-payload-sdk` and `OpenOrbis-PS4-Toolchain`):
