@@ -4,11 +4,11 @@
     {
       "name": "Orbit Plus (Beta)",
       "filename": "orbit_plus.elf",
-      "url": "https://github.com/hmz4z/orbit-plus/releases/download/v0.3.0/orbit_plus.elf",
+      "url": "https://github.com/hmz4z/orbit-plus/releases/download/v0.3.1/orbit_plus.elf",
       "description": "A modern PS4 download and package manager with a native TV app, resumable direct-stream installs and phone controls.",
-      "version": "v0.3.0",
+      "version": "v0.3.1",
       "category": "Utilities",
-      "checksum": "a352b578a596f453f604f66d1a9730274a1dc354b8c78f2fc8efff9bb9a10627",
+      "checksum": "04da07a0b57d15a8079883a81ec8015e40edf0e5e6eacb7f19f3da17f0e93e7b",
       "receiveProtocol": 1
     }
   ]

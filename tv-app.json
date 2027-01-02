@@ -1,9 +1,9 @@
 {
   "name": "Orbit Plus for TV",
   "filename": "orbit_plus_ps4.pkg",
-  "version": "0.3.0",
-  "url": "https://github.com/hmz4z/orbit-plus/releases/download/v0.3.0/orbit_plus_ps4.pkg",
-  "checksum": "393d236dcb95188359f46abdc05230c660a4695d6b0f27c381acf7c5f64a719e",
+  "version": "0.3.1",
+  "url": "https://github.com/hmz4z/orbit-plus/releases/download/v0.3.1/orbit_plus_ps4.pkg",
+  "checksum": "955a01e25c1807f04283fff929c10355c90029c43bb138aea0dc14801e204ae3",
   "size": 141361152,
-  "serviceVersion": "0.3.0"
+  "serviceVersion": "0.3.1"
 }
